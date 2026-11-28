@@ -226,28 +226,32 @@ static bool readSample(Station *s, const Options *o, double now, double *volts)
 static void acquire(Station *s, const Options *o)
 {
     double before = monotonic(), volts;
-    if (!readSample(s, o, before, &volts)) {
+    bool simulated = o->hardware.simulate;
+    double sample_time = simulated ? s->sample_at : before;
+    if (!readSample(s, o, sample_time, &volts)) {
         failAcquisition(s, "ADC_READ");
         return;
     }
     double after = monotonic();
-    double timestamp = (before + after) * 0.5;
+    double timestamp = simulated ? sample_time : (before + after) * 0.5;
     const Measurement *m = &s->measurement;
     const double interval = Measurement_interval(s->active->kind);
     double gap_limit = s->active->kind == MEASURE_PWM
         ? fmin(0.010, 0.30 / o->expected.pwm_hz) : fmin(0.10, o->expected.rc_tau_s * 0.20);
-    if (!o->hardware.simulate && s->active->kind != MEASURE_DIVIDER &&
+    if (!simulated && s->active->kind != MEASURE_DIVIDER &&
         (after - before > gap_limit ||
          (m->previous_time != 0 && timestamp - m->previous_time > gap_limit))) {
         failAcquisition(s, "SAMPLE_GAP");
         return;
     }
+    // Simulation catches up one scheduled sample at a time after a host delay.
+    // Hardware instead skips missed slots and records the real SPI sample times.
     s->sample_at += interval;
-    if (s->sample_at <= after) s->sample_at = after + interval;
+    if (!simulated && s->sample_at <= after) s->sample_at = after + interval;
     if (!Measurement_sample(&s->measurement, &o->expected, timestamp, volts)) return;
 
     char json[MAX_PACKET - MAX_TOKEN - 16];
-    if (!Measurement_json(&s->measurement, &o->expected, o->hardware.simulate, json, sizeof(json))
+    if (!Measurement_json(&s->measurement, &o->expected, simulated, json, sizeof(json))
         || !(s->active->result = strdup(json))) {
         failAcquisition(s, "RESULT_ENCODING");
         return;

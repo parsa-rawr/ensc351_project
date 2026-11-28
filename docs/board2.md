@@ -50,7 +50,7 @@ Unmeasurable tau/frequency values appear as JSON `null`. Acknowledge every valid
 
 ## Verification
 
-Host simulation uses real loopback UDP and simulated readings. Run both the existing diagnostic scenarios and the Board 2 integration tests with:
+Host simulation uses real loopback UDP and simulated readings on a deterministic sampling clock. Its reported sampling jitter is zero. Hardware mode reports jitter from actual sample times. Run both the existing diagnostic scenarios and the Board 2 integration tests with:
 
 ```sh
 cmake -S . -B build-sim -DENABLE_HARDWARE=OFF -DCMAKE_BUILD_TYPE=Debug

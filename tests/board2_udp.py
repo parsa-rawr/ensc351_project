@@ -37,6 +37,7 @@ def decode_result(client, test_id, kind, fault):
     timing = result["sample_interval_ms"]
     assert 0 < timing["min"] <= timing["mean"] <= timing["max"], timing
     assert timing["count"] > 0
+    assert timing["jitter_pp"] == 0, timing  # Simulation uses scheduled sample times.
     assert abs(timing["jitter_pp"] - (timing["max"] - timing["min"])) < 0.000002
     return raw, result
 
