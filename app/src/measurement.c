@@ -75,14 +75,48 @@ static bool sampleDivider(Measurement *m, double time, double volts)
     return m->volts.count >= 32;
 }
 
+static void recordRcPoint(Measurement *m, double time, double volts, Rc_phase phase)
+{
+    double elapsed = time - m->start;
+    unsigned count = m->rc_trace_count;
+    if (count == RC_TRACE_CAPACITY ||
+        (count && elapsed - m->rc_trace[count - 1].elapsed < 0.001)) return;
+    m->rc_trace[m->rc_trace_count++] = (Rc_trace_point){ elapsed, volts, phase };
+}
+
+static void sampleRcTrace(Measurement *m, double tau, double time,
+                          double volts, bool complete)
+{
+    // Space display points closer together near each transition.
+    static const double schedule[] = { 0, 0.15, 0.35, 0.65, 1, 1.5, 2.25, 3.5, 5 };
+    if (isnan(m->first_signal)) {
+        if (complete) recordRcPoint(m, time, volts, RC_PREPARE);
+        return;
+    }
+    Rc_phase phase = isnan(m->fall_started) ? RC_CHARGE : RC_DISCHARGE;
+    double start = phase == RC_CHARGE ? m->first_signal : m->fall_started;
+    unsigned slot = m->rc_trace_slot;
+    while (m->rc_trace_slot < sizeof(schedule) / sizeof(schedule[0]) &&
+           time - start >= schedule[m->rc_trace_slot] * tau) m->rc_trace_slot++;
+    if (complete || m->rc_trace_slot != slot) recordRcPoint(m, time, volts, phase);
+}
+
 static bool sampleRc(Measurement *m, const Measurement_expectations *e,
                      double time, double volts)
 {
-    if (isnan(m->first_signal) && volts >= signal_floor) m->first_signal = time;
+    if (!m->volts.count) recordRcPoint(m, time, volts, RC_PREPARE);
+    if (isnan(m->first_signal) && volts >= signal_floor) {
+        if (m->volts.count) recordRcPoint(m, m->previous_time, m->previous_v, RC_PREPARE);
+        m->first_signal = time;
+    }
     if (isnan(m->fall_started)) {
         m->peak = fmax(m->peak, volts);
         // Allow ADC noise while looking for the start of Board 3's falling phase.
-        if (m->peak >= 0.20 && volts < m->peak - 0.06) m->fall_started = time;
+        if (m->peak >= 0.20 && volts < m->peak - 0.06) {
+            recordRcPoint(m, m->previous_time, m->previous_v, RC_CHARGE);
+            m->fall_started = time;
+            m->rc_trace_slot = 0;
+        }
     }
     recordCrossing(m, time, volts, e->supply_v * 0.10, true, &m->charge_10);
     recordCrossing(m, time, volts, e->supply_v * 0.60, true, &m->charge_60);
@@ -91,11 +125,18 @@ static bool sampleRc(Measurement *m, const Measurement_expectations *e,
         recordCrossing(m, time, volts, m->peak * 0.35, false, &m->discharge_35);
     }
     add(&m->volts, volts);
-    if (isnan(m->first_signal)) return time - m->start >= start_timeout;
-    // RESULT triggers the controller's ABORT. Give Board 3 its full low phase first.
-    if (!isnan(m->fall_started))
-        return time - m->fall_started >= rc_phase_time_constants * e->rc_tau_s;
-    return time - m->first_signal >= 15 * e->rc_tau_s;
+
+    bool complete;
+    if (isnan(m->first_signal)) {
+        complete = time - m->start >= start_timeout;
+    } else if (!isnan(m->fall_started)) {
+        // RESULT triggers the controller's ABORT. Give Board 3 its full low phase first.
+        complete = time - m->fall_started >= rc_phase_time_constants * e->rc_tau_s;
+    } else {
+        complete = time - m->first_signal >= 15 * e->rc_tau_s;
+    }
+    sampleRcTrace(m, e->rc_tau_s, time, volts, complete);
+    return complete;
 }
 
 static bool samplePwm(Measurement *m, const Measurement_expectations *e,
@@ -193,6 +234,25 @@ static const char *pwmFields(const Measurement *m, const Measurement_expectation
     return "NONE";
 }
 
+static bool appendRcTrace(const Measurement *m, char *json, size_t size, size_t *used)
+{
+    static const char *const phases[] = { "prepare", "charge", "discharge" };
+    int length = snprintf(json + *used, size - *used, ",\"samples\":[");
+    if (length < 0 || (size_t)length >= size - *used) return false;
+    *used += (size_t)length;
+    for (unsigned i = 0; i < m->rc_trace_count; i++) {
+        const Rc_trace_point *point = &m->rc_trace[i];
+        length = snprintf(json + *used, size - *used,
+                          "%s{\"t_s\":%.3f,\"v\":%.3f,\"phase\":\"%s\"}",
+                          i ? "," : "", point->elapsed, point->volts, phases[point->phase]);
+        if (length < 0 || (size_t)length >= size - *used) return false;
+        *used += (size_t)length;
+    }
+    if (size - *used < 2) return false;
+    json[(*used)++] = ']';
+    return true;
+}
+
 bool Measurement_json(const Measurement *m, const Measurement_expectations *e,
                       bool simulated, char *json, size_t size)
 {
@@ -209,9 +269,15 @@ bool Measurement_json(const Measurement *m, const Measurement_expectations *e,
     int length = snprintf(json, size,
         "{\"test_type\":\"%s\",\"status\":\"%s\",\"fault\":\"%s\",\"simulated\":%s,%s,"
         "\"sample_interval_ms\":{\"min\":%.6f,\"mean\":%.6f,\"max\":%.6f,"
-        "\"jitter_pp\":%.6f,\"count\":%u}}",
+        "\"jitter_pp\":%.6f,\"count\":%u}",
         Measurement_name(m->kind), !strcmp(fault, "NONE") ? "PASS" : "FAIL", fault,
         simulated ? "true" : "false", fields, interval->minimum, mean, interval->maximum,
         interval->maximum - interval->minimum, interval->count);
-    return length >= 0 && (size_t)length < size;
+    if (length < 0 || (size_t)length >= size) return false;
+    size_t used = (size_t)length;
+    if (m->kind == MEASURE_RC && !appendRcTrace(m, json, size, &used)) return false;
+    if (size - used < 2) return false;
+    json[used++] = '}';
+    json[used] = '\0';
+    return true;
 }

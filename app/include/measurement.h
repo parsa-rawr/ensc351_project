@@ -11,12 +11,21 @@ typedef struct {
     unsigned count;
 } Measurement_stats;
 
+enum { RC_TRACE_CAPACITY = 22 };
+typedef enum { RC_PREPARE, RC_CHARGE, RC_DISCHARGE } Rc_phase;
+typedef struct {
+    double elapsed, volts;
+    Rc_phase phase;
+} Rc_trace_point;
+
 typedef struct {
     Measurement_kind kind;
     double start, previous_time, previous_v;
     double first_signal, peak, charge_10, charge_60, discharge_85, discharge_35;
     double fall_started, last_edge;
     bool pwm_high;
+    Rc_trace_point rc_trace[RC_TRACE_CAPACITY];
+    unsigned rc_trace_count, rc_trace_slot;
     Measurement_stats volts, sample_ms, period_ms;
 } Measurement;
 

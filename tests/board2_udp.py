@@ -16,7 +16,7 @@ def send(client, message):
 
 
 def receive(client):
-    payload, sender = client.recvfrom(1024)
+    payload, sender = client.recvfrom(1450)
     assert sender == BOARD, sender
     return payload.decode("ascii")
 
@@ -114,14 +114,22 @@ with station("normal") as client, socket.socket(socket.AF_INET, socket.SOCK_DGRA
     expect(client, "ERROR,early,ABORTED")
 
     armed_at = time.monotonic()
-    arm(client, "rc-2", "RC")
-    _, data = decode_result(client, "rc-2", "RC", "NONE")
+    rc_id = "rc-" + "2" * 125
+    arm(client, rc_id, "RC")
+    packet, data = decode_result(client, rc_id, "RC", "NONE")
+    assert len(packet.encode("utf-8")) < 1450
+    samples = data["samples"]
+    assert 15 <= len(samples) <= 22, samples
+    assert set(sample["phase"] for sample in samples) == {"prepare", "charge", "discharge"}
+    assert all(a["t_s"] < b["t_s"] for a, b in zip(samples, samples[1:])), samples
+    assert max(sample["v"] for sample in samples) > 3.2
+    assert samples[-1]["phase"] == "discharge" and samples[-1]["v"] < 0.1
     # Simulated stimulus waits 200 ms, then drives high and low for 3.5 s each.
     # RESULT makes the controller end the run, so it must wait through both phases.
     assert time.monotonic() - armed_at >= 7.1, data
     for key in ("charge_tau_s", "discharge_tau_s"):
         assert abs(data[key] - 0.5) < 0.02, data
-    send(client, "ACK,rc-2,RESULT")
+    send(client, f"ACK,{rc_id},RESULT")
 
     arm(client, "pwm-3", "PWM")
     _, data = decode_result(client, "pwm-3", "PWM", "NONE")
@@ -139,6 +147,7 @@ for scenario, kind, expected_fault in (
         _, data = decode_result(client, "fault-test", kind, expected_fault)
         if scenario == "no-signal":
             assert data["charge_tau_s"] is None and data["discharge_tau_s"] is None
+            assert [sample["phase"] for sample in data["samples"]] == ["prepare", "prepare"]
 
 with station("adc-error") as client:
     for _ in range(2):

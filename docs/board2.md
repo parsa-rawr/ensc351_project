@@ -43,8 +43,10 @@ Split `RESULT,test_id,JSON_payload` at the first two commas. The full remainder 
 | Test | Result fields |
 | --- | --- |
 | DIVIDER | `measured_v`, `expected_v`, `min_v`, `max_v` |
-| RC | `charge_tau_s`, `discharge_tau_s`, `expected_tau_s`, `peak_v`, `final_v` |
+| RC | `charge_tau_s`, `discharge_tau_s`, `expected_tau_s`, `peak_v`, `final_v`, `samples` |
 | PWM | `frequency_hz`, `expected_hz`, `cycles`, `min_v`, `max_v` |
+
+Each RC result includes up to 22 measured voltage points in `samples`. Each point has `t_s` (seconds since Board 2 armed), `v` (volts), and `phase` (`prepare`, `charge`, or `discharge`). Points are selected more densely near each transition. The dashboard displays the transient when it receives the new result. Board 2 calculates the time constants from the full acquisition.
 
 Unmeasurable tau/frequency values appear as JSON `null`. Acknowledge every valid result, including FAIL or a retry, with `ACK,test_id,RESULT`. The station resends the result every 500 ms until that ACK arrives. Duplicate ARM requests replay the prior ACK and any unacknowledged result. An active ABORT closes the ADC acquisition and prevents a late ARM from reusing the ID. If a result already exists, ABORT leaves it available for acknowledgement. The station accepts one active acquisition and keeps up to 4096 distinct IDs in memory for the lifetime of the process. Use fresh IDs and keep the controller's IP and source port stable during each test.
 
@@ -59,5 +61,13 @@ ctest --test-dir build-sim --output-on-failure
 ```
 
 For an interactive check on the shared network, start Board 2 and use the controller to send `PING,bench-1` to its IPv4 address on port 35102. Expect `PONG,2,bench-1`. Check DIVIDER first against a multimeter, then record charged and discharged RC tau, then record PWM frequency and jitter. Run each nominal case before repeating with Board 3's fault injection. With simulation off, the service always reads the SPI device. Hardware measurements and integration require the boards.
+
+For a full-resolution plot, run the standalone diagnostic with `--test rc --csv PATH`, copy the CSV to a computer with Python and Matplotlib, and run:
+
+```sh
+python3 tools/plot_rc.py rc-capture.csv
+```
+
+The plot marks each interpolated time constant using the standalone diagnostic's threshold method. The CSV retains every recorded ADC sample.
 
 OpenAI Codex assisted with the Board 2 C service, acquisition algorithms, tests, and documentation. The service reuses the project's Milestone 2 MCP3208 HAL and adapts the Assignment 2 light sampler's hysteresis and interval statistics.
