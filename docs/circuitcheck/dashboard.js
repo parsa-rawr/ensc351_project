@@ -1,6 +1,109 @@
 'use strict';
 
 const el = id => document.getElementById(id);
+
+function showSetup() {
+  const type = el('test').value;
+  const info = setup[type];
+  el('setup-heading').textContent = 'Wiring guide · ' + info.title;
+  el('setup-purpose').textContent = info.purpose;
+  el('wiring-diagram').innerHTML = wiringDiagram(type);
+  el('setup-details').replaceChildren(...[
+    ['Components', info.parts], ['Connections', info.wiring],
+    ['Expected values and tolerances', info.expected], ['Formula', info.formula],
+    ['Board 2 ADC wiring (repository pin map)', 'HAT 19/21/23/24 → MCP3208 DIN 11 / DOUT 12 / CLK 13 / CS 10. HAT pin 6 → ADC grounds 9 and 14. Nominal 3.3 V (HAT pin 1 or 17) → VDD 16 and VREF 15. Verify the physical assembly.'],
+    ['Verify with the station owners', info.verify],
+  ].map(([label, value]) => {
+    const box = document.createElement('div');
+    const term = document.createElement('dt');
+    const definition = document.createElement('dd');
+    term.textContent = label;
+    definition.textContent = value;
+    box.append(term, definition);
+    return box;
+  }));
+}
+
+const format = value => value.toLocaleString(undefined, { maximumFractionDigits: 4 });
+const words = value => String(value || 'unknown').replaceAll('_', ' ');
+
+function table(columns, rows) {
+  const element = document.createElement('table');
+  const head = element.createTHead().insertRow();
+  for (const label of columns) {
+    const cell = document.createElement('th');
+    cell.scope = 'col';
+    cell.textContent = label;
+    head.append(cell);
+  }
+  const body = element.createTBody();
+  for (const row of rows) {
+    const cells = body.insertRow();
+    for (const value of row) cells.insertCell().textContent = value;
+  }
+  return element;
+}
+
+function showSystem() {
+  const warnings = [];
+  if (!current.online) warnings.push('Check the controller service on Board 1 (UDP 35100).');
+  if (current.measurement === false) warnings.push('Board 2 offline. Check power, Wi-Fi, and the measurement service.');
+  if (current.signal === false) warnings.push('Board 3 offline. Check power, Wi-Fi, controller IP settings, and the stimulus service.');
+  if (current.start_pending) warnings.push('Start reply unconfirmed. Retry the same setup to recover the original request.');
+  const description = [current.controller_state && 'Controller: ' + words(current.controller_state),
+    current.progress && 'Progress: ' + words(current.progress),
+    'Selected: ' + tests[el('test').value][0], ...warnings].filter(Boolean).join(' · ');
+  if (el('system-status').textContent !== description) el('system-status').textContent = description;
+  const rows = [2, 3].flatMap(number => {
+    const stats = current.network_latency_ms?.['board' + number];
+    return stats && Number.isFinite(stats.last)
+      ? [['Board ' + number, ...['last', 'average', 'minimum', 'maximum'].map(key =>
+        Number.isFinite(stats[key]) ? format(stats[key]) : '—')]] : [];
+  });
+  el('latency').replaceChildren(...(rows.length ? [table(
+    ['Round trip', 'Last (ms)', 'Average (ms)', 'Min (ms)', 'Max (ms)'], rows)] : []));
+}
+
+function showEngineering(run) {
+  const rows = run ? comparisonRows(run) : [];
+  el('comparison').replaceChildren(...(rows.length ? [table(
+    ['Measurement', 'Measured', 'Expected', 'Absolute error', 'Relative error', 'Station default tolerance'],
+    rows.map(([name, measured, expected, tolerance, unit]) => [
+      name, format(measured) + ' ' + unit, format(expected) + ' ' + unit,
+      format(Math.abs(measured - expected)) + (unit === '%' ? ' pp' : ' ' + unit),
+      expected ? format(100 * Math.abs((measured - expected) / expected)) + '%' : '—',
+      Number.isFinite(tolerance) ? '±' + format(tolerance) + (unit === '%' ? ' pp' : ' ' + unit) : '—',
+    ]))] : []));
+  el('divider-range').replaceChildren();
+  if (run?.type === 'DIVIDER' && rows.length) {
+    const [, value, expected, tolerance] = rows[0];
+    const low = expected - tolerance, high = expected + tolerance;
+    const min = Math.min(low, value) - .03, max = Math.max(high, value) + .03;
+    const x = v => 32 + 456 * (v - min) / (max - min);
+    const caption = 'Measured ' + format(value) + ' V. Default range ' + format(low) + '–' + format(high) + ' V.';
+    const box = el('divider-range');
+    // Position attributes are computed from finite numbers; caption uses textContent.
+    box.innerHTML = `<svg viewBox="0 0 520 42" role="img"><path d="M32 22H488" stroke="#cbd7e7" stroke-width="2"/><rect x="${x(low)}" y="14" width="${x(high)-x(low)}" height="16" rx="4" fill="#c1e8db"/><circle cx="${x(value)}" cy="22" r="7" fill="#2758cf"/></svg>`;
+    box.firstElementChild.setAttribute('aria-label', caption);
+    const label = document.createElement('p');
+    label.textContent = caption;
+    box.append(label);
+  }
+  const advice = run ? troubleshooting(run) : '';
+  const outside = run?.verdict === 'FAIL' ? rows.filter(([, value, expected, limit]) =>
+    Math.abs(value - expected) > limit + 1e-9).map(([name]) => name) : [];
+  el('diagnosis').hidden = !advice;
+  el('advice').textContent = (outside.length ? outside.join(' and ') + ' outside the documented default range. ' : '') + advice;
+  el('retest').disabled = Boolean(current.active || current.start_pending);
+  const duration = run && ((run.completed_at ? Date.parse(run.completed_at) : Date.now()) - Date.parse(run.started_at)) / 1000;
+  const cleanup = run?.cleanup;
+  const period = run?.metrics?.frequency_hz > 0 ? format(1000 / run.metrics.frequency_hz) + ' ms period' : '';
+  const source = run?.simulated === true ? 'Simulation' : run?.simulated === false ? 'Hardware' : '';
+  el('run-meta').textContent = [source, Number.isFinite(duration) && duration >= 0 && duration.toFixed(1) + ' s observed',
+    period, ...(cleanup ? [2, 3].map(n => 'Board ' + n + ' cleanup: ' + words(cleanup['board' + n])) : [])]
+    .filter(Boolean).join(' · ');
+}
+
 const tests = {
   DIVIDER: ['Resistor divider', 'Compare the measured divider voltage with the expected value.', ['NONE', 'WRONG_VALUE', 'NO_SIGNAL']],
   RC: ['RC charge and discharge', 'Measure both time constants and review the voltage curve.', ['NONE', 'WRONG_VALUE', 'NO_SIGNAL']],
@@ -12,6 +115,11 @@ const metrics = {
   charge_tau_s: ['Charge τ', 's'], discharge_tau_s: ['Discharge τ', 's'], expected_tau_s: ['Expected τ', 's'],
   frequency_hz: ['Frequency', 'Hz'], expected_frequency_hz: ['Expected frequency', 'Hz'],
   jitter_ms: ['Sampling jitter', 'ms'], duty_cycle_pct: ['Duty cycle', '%'], light_v: ['Light sensor voltage', 'V'],
+  expected_duty_cycle_pct: ['Expected duty cycle', '%'],
+  sample_interval_min_ms: ['Min sample interval', 'ms'],
+  sample_interval_mean_ms: ['Mean sample interval', 'ms'],
+  sample_interval_max_ms: ['Max sample interval', 'ms'],
+  sample_interval_count: ['Sample intervals', ''],
   measured_tau_s: ['Measured τ', 's'], min_v: ['Minimum', 'V'], max_v: ['Maximum', 'V'],
   peak_v: ['Peak', 'V'], final_v: ['Final', 'V'], cycles: ['Cycles', ''],
 };
@@ -26,6 +134,10 @@ function configure() {
   const [, description, options] = tests[el('test').value];
   el('test-description').textContent = description;
   el('fault').replaceChildren(...options.map(fault => new Option(faults[fault], fault)));
+  el('verified').checked = false;
+  showSetup();
+  connectivity();
+  showSystem();
 }
 
 function badge(id, label, tone = '') {
@@ -41,11 +153,19 @@ function connectivity() {
   });
   const active = Boolean(current.active);
   const ready = current.online && current.measurement && current.signal;
-  el('start').disabled = !ready || active || sending;
+  const retry = current.start_pending;
+  if (retry && !active && el('test').value !== retry.type) {
+    el('test').value = retry.type;
+    configure();
+  }
+  if (retry) el('fault').value = retry.fault;
+  el('start').disabled = !ready || active || sending || (!retry && !el('verified').checked);
+  el('start').textContent = retry ? 'Retry start' : 'Run test';
+  el('verified').disabled = active || sending || Boolean(retry);
   el('start').title = ready ? '' : 'Wait until all three boards are online';
   el('stop').disabled = !active || current.active.phase === 'Stopping' || sending;
   el('stop').textContent = current.active?.phase === 'Stop unconfirmed' ? 'Retry stop' : 'Stop test';
-  el('test').disabled = el('fault').disabled = active || sending;
+  el('test').disabled = el('fault').disabled = active || sending || Boolean(retry);
 }
 
 function runView() {
@@ -79,6 +199,7 @@ function showResult() {
       return cell;
     }));
   el('show-current').hidden = !selected;
+  showEngineering(run);
   drawGraph();
 }
 
@@ -161,6 +282,7 @@ function showHistory() {
     const row = document.createElement('tr');
     for (const value of [
       new Date(run.completed_at).toLocaleString(), tests[run.type][0], run.verdict,
+      run.simulated === true ? 'Simulation' : run.simulated === false ? 'Hardware' : '—',
       faults[run.fault_class] || run.fault_class || '—',
     ]) row.insertCell().textContent = value;
     const report = row.insertCell();
@@ -192,6 +314,7 @@ async function refresh() {
     if (ticket !== frame) return;
     current = updated;
     connectivity();
+    showSystem();
     showHistory();
     showResult();
   } catch {
@@ -199,6 +322,7 @@ async function refresh() {
     badge('connection', 'Dashboard disconnected', 'bad');
     for (const id of ['board1', 'board2', 'board3']) badge(id, 'Unknown');
     el('start').disabled = el('stop').disabled = true;
+    el('system-status').textContent = 'Check the SSH tunnel and dashboard service. Displayed results may be stale.';
   }
 }
 
@@ -209,6 +333,7 @@ async function post(url, body) {
   try {
     await json(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     selected = null;
+    if (url === '/api/run') el('verified').checked = false;
   } catch (error) {
     el('feedback').textContent = error.message;
   } finally {
@@ -217,6 +342,21 @@ async function post(url, body) {
   }
 }
 
+el('verified').addEventListener('change', connectivity);
+el('fault').addEventListener('change', () => {
+  el('verified').checked = false;
+  connectivity();
+});
+el('retest').addEventListener('click', () => {
+  const run = runView();
+  if (!run || current.active || current.start_pending) return;
+  el('test').value = run.type;
+  configure();
+  if (tests[run.type][2].includes(run.fault)) el('fault').value = run.fault;
+  el('setup').scrollIntoView();
+  el('setup-heading').setAttribute('tabindex', '-1');
+  el('setup-heading').focus({ preventScroll: true });
+});
 el('test').addEventListener('change', configure);
 el('start').addEventListener('click', () => post('/api/run', { type: el('test').value, fault: el('fault').value }));
 el('stop').addEventListener('click', () => post('/api/stop', { id: current.active?.id }));

@@ -22,7 +22,7 @@ async function until(check, ms = 5000) {
   assert.fail('Timed out waiting for the expected response');
 }
 
-test('dashboard bridge, result history and reconnect on loopback', { timeout: 20000 }, async t => {
+test('dashboard bridge, result history and reconnect on loopback', { timeout: 30000 }, async t => {
   const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'circuitcheck-test-'));
   t.after(() => fs.rm(dataDir, { recursive: true, force: true }));
 
@@ -58,6 +58,8 @@ test('dashboard bridge, result history and reconnect on loopback', { timeout: 20
 
   let allowStatus = false;
   let signalOnline = true;
+  let suppressRunReplies = false;
+  let malformedStatus = false;
   let record = null;
   let runCount = 0;
   const commands = [];
@@ -78,12 +80,13 @@ test('dashboard bridge, result history and reconnect on loopback', { timeout: 20
     commands.push(message);
     const [kind, id, type, fault] = message.split(',');
     if (message === 'STATUS') {
-      if (allowStatus) sendStatus(peer);
+      if (malformedStatus) udp.send('{"state":"RUNNING"}', peer.port, peer.address);
+      else if (allowStatus) sendStatus(peer);
       return;
     }
     if (kind === 'RUN') {
       if (requests.has(id)) {
-        sendStatus(peer, { request_id: id, test_id: requests.get(id), duplicate_request: true });
+        if (!suppressRunReplies) sendStatus(peer, { request_id: id, test_id: requests.get(id), duplicate_request: true });
         return;
       }
       const testId = '754-aa.' + (++runCount);
@@ -168,6 +171,8 @@ test('dashboard bridge, result history and reconnect on loopback', { timeout: 20
   assert.equal(saved.samples.length, 2);
   assert.equal(saved.fault_class, 'WRONG_FREQ');
   assert.equal(saved.metrics.expected_frequency_hz, 20);
+  assert.equal(saved.metrics.jitter_ms, 0.21);
+  assert.equal((await state()).network_latency_ms.board2.last, 0.2);
   assert.match(await (await request('/api/runs/' + id + '/csv')).text(), /"11.9","20","0.21"/);
 
   const next = await (await request('/api/run', { type: 'RC', fault: 'NONE' })).json();
@@ -189,6 +194,23 @@ test('dashboard bridge, result history and reconnect on loopback', { timeout: 20
   assert.equal((await request('/api/run', { type: 'DIVIDER', fault: 'NO_SIGNAL' })).status, 202);
   await until(async () => (await state())?.history[0]?.fault_class === 'NO_SIGNAL');
 
+  suppressRunReplies = true;
+  assert.equal((await request('/api/run', { type: 'RC', fault: 'NONE' })).status, 504);
+  assert.deepEqual((await state()).start_pending, { type: 'RC', fault: 'NONE' });
+  assert.equal((await request('/api/run', { type: 'PWM', fault: 'NONE' })).status, 409);
+  suppressRunReplies = false;
+  const recovered = await (await request('/api/run', { type: 'RC', fault: 'NONE' })).json();
+  assert.equal(recovered.id, record.current_test_id);
+  assert.equal(runCount, 5);
+  record.state = 'COMPLETED';
+  record.measurement_result = { status: 'PASS', test_type: 'PWM' };
+  await until(async () => (await state())?.history[0]?.id === recovered.id);
+  assert.equal((await state()).history[0].verdict, 'ERROR');
+
+  malformedStatus = true;
+  await until(async () => (await state())?.online === false);
+  malformedStatus = false;
+  await until(async () => (await state())?.online);
   signalOnline = false;
   await until(async () => (await state())?.signal === false);
   assert.equal((await request('/api/run', { type: 'DIVIDER', fault: 'NONE' })).status, 503);
@@ -201,7 +223,7 @@ test('dashboard bridge, result history and reconnect on loopback', { timeout: 20
   await stopServer();
   startServer();
   await until(async () => (await state())?.online);
-  assert.equal((await state()).history.length, 4);
+  assert.equal((await state()).history.length, 5);
   assert.equal((await (await request('/api/runs/' + id)).json()).verdict, 'FAIL');
   assert(commands.includes('GET_RESULT,' + id));
   assert(commands.includes('ABORT,' + next.id));

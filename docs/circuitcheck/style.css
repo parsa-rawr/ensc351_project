@@ -80,3 +80,23 @@ td button { color: #244caa; background: transparent; border: 0; padding: .1rem; 
   .stations, .bench { grid-template-columns: 1fr; }
   main { padding-top: 1.3rem; }
 }
+
+.verify { display:flex; align-items:flex-start; margin-top: .8rem; gap:.55rem; font-weight: 500; }
+.verify input { width:1.1rem; height:1.1rem; flex:none; }
+.controls { margin-bottom:.65rem; }
+.card > a, .section-header > a { color: #244caa; font-size:.93rem; }
+.setup-details { display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1fr); gap:.9rem 1.25rem; }
+.setup-details dt { margin-bottom:.2rem; font-weight:700; }
+.setup-details dd { font-weight:400; }
+.diagram { margin-top:.9rem; width:min(100%, 610px); }
+.diagram svg { width:100%; min-height:115px; max-height:210px; }
+.diagram path, .diagram rect, .diagram circle { fill:white; stroke:#2758cf; stroke-width:2; }
+.diagram path { fill:none; }
+.diagram text { fill:#17253a; font-size:12px; }
+.notice { padding:.65rem .85rem; background:#fff5dc; border-left:3px solid #b46a1b; color:#693d12; }
+#run-meta, #advice { margin:.55rem 0; }
+#diagnosis button { margin-top:.5rem; }
+#divider-range { margin-top:.65rem; }
+#divider-range svg { width:100%; max-width:540px; display:block; }
+#divider-range text { fill:#17253a; font-size:13px; }
+@media (max-width: 650px) { .setup-details { grid-template-columns:1fr; } }

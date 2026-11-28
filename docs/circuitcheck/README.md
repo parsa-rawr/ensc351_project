@@ -19,13 +19,16 @@ server listens at `127.0.0.1:8080`. To use a browser on a separate laptop or VM,
 open an SSH tunnel (replace the example IP with Board 1's Wi-Fi IP):
 
 ```bash
-ssh -N -L 8080:127.0.0.1:8080 mosman@10.11.28.51
+ssh -N -L 8080:127.0.0.1:8080 mosman@192.168.50.1
 ```
 
 Leave the tunnel open and browse to **http://127.0.0.1:8080** on the machine
 running SSH. When testing through Board 1's USB link, use its USB IP from the
 computer physically connected to it. You can inspect the bridge locally on
-Board 1 with `curl http://127.0.0.1:8080/api/state`. No npm packages are needed.
+Board 1 with `curl http://127.0.0.1:8080/api/state`. No npm packages are needed. A phone on CircuitCheck-Pro
+needs an SSH client that can forward local port 8080 to Board 1’s
+`127.0.0.1:8080`. Then use the phone browser at the same local URL. The
+service uses loopback HTTP; keep the tunnel open on each client.
 `HTTP_PORT`, `CONTROLLER_PORT`, and `DATA_DIR` are optional overrides. The
 default data directory is `docs/circuitcheck/data/`. The bridge keeps the
 latest 100 saved records with CSV exports.
@@ -59,8 +62,8 @@ It shows a simulation label when the payload says `simulated: true`.
 The controller returns measurements as a result object. There is no sample
 stream in this protocol. The existing chart and CSV include a trace when Board
 2 supplies a `samples` array in its result. A sample uses `t_s` (elapsed
-seconds), `v` (volts), and optionally `phase`. The current Board 2 branch reports
-summary measurements, so the chart stays empty when only those are available.
+seconds), `v` (volts), and optionally `phase`. Board 2’s updated branch includes RC result samples. PWM and divider captures
+may contain only calculated metrics. The graph stays empty without samples.
 
 ## Start automatically with systemd
 
@@ -69,13 +72,32 @@ checkout and a Node binary at `/usr/bin/node`:
 
 ```bash
 sudo install -d /opt/circuitcheck-dashboard
-sudo install -m 644 docs/circuitcheck/{server.js,index.html,dashboard.js,style.css} /opt/circuitcheck-dashboard/
+sudo install -m 644 docs/circuitcheck/{server.js,index.html,dashboard.js,engineering.js,style.css} /opt/circuitcheck-dashboard/
 sudo install -m 644 docs/circuitcheck/circuitcheck-dashboard.service /etc/systemd/system/
 sudoedit /etc/circuitcheck-dashboard.env   # Set CONTROLLER_IP if needed.
 sudo systemctl daemon-reload
 sudo systemctl enable --now circuitcheck-dashboard
+systemctl is-enabled circuitcheck-dashboard
+systemctl is-active circuitcheck-dashboard
+curl -fsS http://127.0.0.1:8080/api/state
 journalctl -u circuitcheck-dashboard -f
 ```
+
+### Updating a manual deployment
+
+From the dashboard checkout on your VM, copy the updated assets to the board:
+
+```bash
+scp docs/circuitcheck/{server.js,index.html,dashboard.js,engineering.js,style.css} \
+  mosman@192.168.50.1:circuitcheck-dashboard/
+```
+
+Wait for any running test to finish. Stop the old Node process before starting
+the new one from `~/circuitcheck-dashboard`. If using the systemd deployment,
+install the assets in `/opt/circuitcheck-dashboard` and restart only
+`circuitcheck-dashboard.service`. Keep the controller and hotspot running.
+If moving from a manual deployment to systemd, the data directories differ.
+Preserve the old `data/history.json` before migrating.
 
 ## Integration order
 

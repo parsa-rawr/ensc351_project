@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#12223b">
   <title>CircuitCheck Pro</title>
   <link rel="stylesheet" href="/style.css">
+  <script defer src="/engineering.js"></script>
   <script defer src="/dashboard.js"></script>
 </head>
 <body>
@@ -13,6 +14,7 @@
     <a class="brand" href="#bench"><span class="mark" aria-hidden="true">∿</span> CircuitCheck Pro</a>
     <nav aria-label="Dashboard navigation">
       <a href="#bench">Test bench</a>
+      <a href="#setup">Wiring guide</a>
       <a href="#measurements">Measurements</a>
       <a href="#history">Run history</a>
     </nav>
@@ -30,6 +32,12 @@
       <article class="card station"><div><span class="role">BOARD 3</span><h2>Signal generator</h2></div><span class="badge" id="board3">Unknown</span></article>
     </section>
 
+    <section class="card wide" aria-labelledby="system-heading">
+      <h2 id="system-heading">System monitor</h2>
+      <p id="system-status" role="status">Waiting for Board 1 status.</p>
+      <div id="latency" class="table-wrap"></div>
+    </section>
+
     <div class="bench">
       <section class="card">
         <h2>Configure test</h2>
@@ -38,6 +46,8 @@
           <label>Test type<select id="test"><option value="DIVIDER">Resistor divider</option><option value="RC">RC charge and discharge</option><option value="PWM">PWM verification</option></select></label>
           <label>Inject fault<select id="fault"><option value="NONE">None</option><option value="WRONG_VALUE">Wrong component value</option></select></label>
         </div>
+        <a href="#setup">Review wiring and expected values</a>
+        <label class="verify"><input id="verified" type="checkbox" disabled> I checked the wiring and safe stimulus settings.</label>
         <div class="actions"><button id="start" disabled>Run test</button><button id="stop" class="secondary" disabled>Stop test</button></div>
         <p id="feedback" role="status"></p>
       </section>
@@ -46,22 +56,38 @@
         <div class="section-header"><h2 id="result-heading">Run result</h2><span id="run-id" class="metadata"></span></div>
         <p id="result" class="outcome" aria-live="polite">Idle</p>
         <p id="classification">Awaiting a test.</p>
+        <p id="run-meta"></p>
         <dl id="metrics" class="metrics"></dl>
       </section>
     </div>
 
+    <section class="card wide" id="setup" aria-labelledby="setup-heading">
+      <div class="section-header"><h2 id="setup-heading">Wiring guide</h2><a href="#bench">Back to test bench</a></div>
+      <p id="setup-purpose"></p>
+      <div id="wiring-diagram" class="diagram"></div>
+      <dl id="setup-details" class="setup-details"></dl>
+      <p class="notice">Power off before changing connections. Keep the ADC signal within ground and its verified reference voltage. Confirm physical pin assignments and limits with the station owners.</p>
+    </section>
+
     <section class="card wide" id="measurements">
       <div class="section-header"><h2>Voltage samples</h2><span id="sample-count" class="metadata"></span></div>
+      <div id="comparison" class="table-wrap"></div>
+      <div id="divider-range"></div>
       <p id="graph-empty">The trace appears when the measurement result includes voltage samples.</p>
       <canvas id="graph" role="img" aria-label="Measured ADC voltage versus elapsed time" hidden></canvas>
       <div id="phases" class="legend" hidden><span>Prepare</span><span>Charge</span><span>Discharge</span></div>
+    </section>
+
+    <section class="card wide" id="diagnosis" hidden>
+      <h2>Troubleshooting</h2><p id="advice"></p>
+      <button id="retest" class="secondary">Review setup for retest</button>
     </section>
 
     <section class="card wide" id="history">
       <div class="section-header"><h2>Run history</h2><button class="secondary" id="show-current" hidden>Show live view</button></div>
       <p id="no-history">Completed runs will appear here.</p>
       <div class="table-wrap"><table id="history-table" hidden>
-        <thead><tr><th>Time</th><th>Test</th><th>Result</th><th>Detected fault</th><th>Report</th></tr></thead>
+        <thead><tr><th>Time</th><th>Test</th><th>Result</th><th>Source</th><th>Detected fault</th><th>Report</th></tr></thead>
         <tbody id="history-body"></tbody>
       </table></div>
     </section>

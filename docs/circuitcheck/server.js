@@ -21,6 +21,8 @@ const metricKeys = [
   'voltage_v', 'expected_voltage_v', 'charge_tau_s', 'discharge_tau_s',
   'expected_tau_s', 'frequency_hz', 'expected_frequency_hz', 'jitter_ms',
   'duty_cycle_pct', 'light_v', 'measured_tau_s', 'min_v', 'max_v', 'peak_v', 'final_v', 'cycles',
+  'expected_duty_cycle_pct', 'sample_interval_min_ms', 'sample_interval_mean_ms',
+  'sample_interval_max_ms', 'sample_interval_count',
 ];
 const statusTimeout = 3500;
 const maxSamples = 1800;
@@ -29,6 +31,7 @@ const assets = new Map([
   ['/', ['index.html', 'text/html']],
   ['/style.css', ['style.css', 'text/css']],
   ['/dashboard.js', ['dashboard.js', 'text/javascript']],
+  ['/engineering.js', ['engineering.js', 'text/javascript']],
 ].map(([url, [file, mime]]) => [url, [fs.readFileSync(path.join(__dirname, file)), mime]]));
 
 if (!isIPv4(controller) || !controller.startsWith('127.')) {
@@ -50,6 +53,7 @@ let lastController = null;
 let pendingRun = null;
 let commandInFlight = false;
 let closing = false;
+let commandRevision = 0;
 
 const idPattern = /^[A-Za-z0-9_.-]{1,79}$/;
 const controllerStates = new Set(['IDLE', 'PREPARING', 'ARMING', 'RUNNING', 'COMPLETED', 'FAILED', 'ABORTED']);
@@ -57,7 +61,12 @@ const phases = { PREPARING: 'Preparing', ARMING: 'Arming', RUNNING: 'Running' };
 
 function validStatus(value) {
   return value && controllerStates.has(value.state) &&
-    typeof value.board2_connected === 'boolean' && typeof value.board3_connected === 'boolean';
+    typeof value.board2_connected === 'boolean' && typeof value.board3_connected === 'boolean' &&
+    (value.state === 'IDLE' ? value.current_test_id === null :
+      typeof value.current_test_id === 'string' && idPattern.test(value.current_test_id) && types.has(value.test_type)) &&
+    typeof value.test_progress === 'string' &&
+    (value.measurement_result == null || (typeof value.measurement_result === 'object' &&
+      !Array.isArray(value.measurement_result)));
 }
 
 // Each exchange has its own source port. An untagged late reply cannot land
@@ -132,6 +141,10 @@ function readPayload(run, packet) {
     expected_voltage_v: packet.expected_v ?? packet.expected_voltage_v ?? packet.metrics?.expected_voltage_v,
     expected_frequency_hz: packet.expected_hz ?? packet.expected_frequency_hz ?? packet.metrics?.expected_frequency_hz,
     jitter_ms: packet.sample_interval_ms?.jitter_pp ?? packet.jitter_ms ?? packet.metrics?.jitter_ms,
+    sample_interval_min_ms: packet.sample_interval_ms?.min,
+    sample_interval_mean_ms: packet.sample_interval_ms?.mean,
+    sample_interval_max_ms: packet.sample_interval_ms?.max,
+    sample_interval_count: packet.sample_interval_ms?.count,
   };
   for (const key of metricKeys) {
     if (Number.isFinite(values[key])) run.metrics[key] = values[key];
@@ -148,11 +161,14 @@ function readPayload(run, packet) {
 }
 
 function applyRecord(status) {
-  if (!active || status.current_test_id !== active.id) return;
-  const measurement = status.measurement_result;
+  if (!active || status.current_test_id !== active.id || status.test_type !== active.type) return;
+  const payload = status.measurement_result;
+  const measurement = payload && (!payload.test_type || payload.test_type === active.type) ? payload : null;
   readPayload(active, measurement);
   const cleanup = status.cleanup_acknowledgements || {};
   active.controller_state = status.state;
+  active.progress = status.test_progress;
+  active.simulated = typeof measurement?.simulated === 'boolean' ? measurement.simulated : null;
   active.cleanup = cleanup;
   active.network_latency_ms = status.network_latency_ms || null;
   active.message = status.error_message || measurement?.summary || measurement?.message || '';
@@ -173,7 +189,7 @@ function applyRecord(status) {
   const detected = measurement?.fault_class || measurement?.fault || measurement?.failure_reason;
   save({
     ...active, verdict, completed_at: new Date().toISOString(),
-    measurement_status: measurementStatus, simulated: measurement?.simulated ?? null,
+    measurement_status: measurementStatus, simulated: active.simulated,
     measurement_result: measurement || null,
     fault_class: typeof detected === 'string' ? detected.slice(0, 80) : null,
     message: active.message || (status.state === 'ABORTED' ? 'Controller confirmed safe stop.' :
@@ -183,9 +199,10 @@ function applyRecord(status) {
 
 async function poll() {
   const previousRun = active;
+  const revision = commandRevision;
   try {
     const status = await request('STATUS');
-    if (commandInFlight || closing) return;
+    if (commandInFlight || closing || revision !== commandRevision) return;
     lastController = status;
     lastStatus = Date.now();
     if (pendingRun) return;
@@ -196,7 +213,7 @@ async function poll() {
     if (!active || (previousRun && previousRun !== active)) return;
     const run = active;
     const retained = await request('GET_RESULT,' + run.id);
-    if (commandInFlight || closing || active !== run) return;
+    if (commandInFlight || closing || active !== run || revision !== commandRevision) return;
     if (retained.test_id === run.id) {
       applyRecord(retained);
     } else if (retained.error_message === 'unknown test_id') {
@@ -214,6 +231,10 @@ function state() {
     controller, online,
     measurement: online ? lastController.board2_connected : null,
     signal: online ? lastController.board3_connected : null,
+    controller_state: online ? lastController.state : null,
+    progress: online ? lastController.test_progress : null,
+    network_latency_ms: online ? lastController.network_latency_ms ?? null : null,
+    start_pending: pendingRun ? { type: pendingRun.type, fault: pendingRun.fault } : null,
     active,
     latest: active ? null : history[0] || null,
     history: history.map(({ samples, measurement_result, ...summary }) => summary),
@@ -244,11 +265,13 @@ function download(res, id) {
   };
   const rows = [[
     'run_id', 'test_type', 'requested_fault', 'detected_fault', 'verdict',
-    'completed_at', 'simulated', 'measurement_status', 'board2_cleanup', 'board3_cleanup', ...metricKeys, 'time_s', 'sample_volts', 'phase',
+    'started_at', 'completed_at', 'observed_duration_s', 'simulated', 'measurement_status', 'board2_cleanup', 'board3_cleanup', ...metricKeys, 'time_s', 'sample_volts', 'phase',
   ]];
   for (const point of run.samples.length ? run.samples : [{}]) {
     rows.push([
-      run.id, run.type, run.fault, run.fault_class, run.verdict, run.completed_at,
+      run.id, run.type, run.fault, run.fault_class, run.verdict, run.started_at, run.completed_at,
+      (Number.isFinite(Date.parse(run.started_at)) && Number.isFinite(Date.parse(run.completed_at))) ?
+        Math.max(0, (Date.parse(run.completed_at) - Date.parse(run.started_at)) / 1000) : null,
       run.simulated, run.measurement_status, run.cleanup?.board2, run.cleanup?.board3,
       ...metricKeys.map(key => run.metrics[key]), point.t_s, point.v, point.phase,
     ]);
@@ -294,9 +317,10 @@ const server = http.createServer(async (req, res) => {
       if (!active || active.id !== value.id) return reply(res, 409, { error: 'Run is no longer active' });
       const run = active;
       commandInFlight = true;
+      commandRevision++;
       try {
         const status = await request('ABORT,' + run.id, 3);
-        if (status.test_id !== run.id) {
+        if (status.test_id !== run.id || status.current_test_id !== run.id || status.test_type !== run.type) {
           return reply(res, 409, { error: status.error_message || 'Controller rejected the stop' });
         }
         applyRecord(status);
@@ -322,10 +346,12 @@ const server = http.createServer(async (req, res) => {
     }
     pendingRun ??= { id: randomUUID(), type: value.type, fault: value.fault };
     commandInFlight = true;
+    commandRevision++;
     try {
       const start = pendingRun;
       const status = await request(['RUN', start.id, start.type, start.fault].join(','), 3);
-      if (status.request_id !== start.id || !idPattern.test(status.test_id || '')) {
+      if (status.request_id !== start.id || !idPattern.test(status.test_id || '') ||
+          status.current_test_id !== status.test_id || status.test_type !== start.type) {
         pendingRun = null;
         return reply(res, 409, { error: status.error_message || 'Controller rejected the start' });
       }
