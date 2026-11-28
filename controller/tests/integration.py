@@ -320,6 +320,9 @@ def faulty_result_and_duplicate_request():
     try:
         f.wait_online()
         first = f.run("same-request", "DIVIDER", "WRONG_VALUE")
+        conflicting = f.request("RUN,same-request,RC,NONE")
+        assert conflicting.get("test_id") is None, conflicting
+        assert "different test settings" in conflicting["error_message"], conflicting
         second = f.run("same-request", "DIVIDER", "WRONG_VALUE")
         assert first["test_id"] == second["test_id"], (first, second)
         assert second["duplicate_request"] is True, second

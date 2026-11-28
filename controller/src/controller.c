@@ -629,6 +629,11 @@ static void startTest(Controller *c, const char *request_id,
     }
     Test_record *same = findRequest(c, request_id);
     if (same) {
+        if (strcmp(same->type, type) || strcmp(same->fault, fault)) {
+            sendDashboard(c, dashboard_peer, same, request_id, NULL, false,
+                          "request_id was already used with different test settings");
+            return;
+        }
         sendDashboard(c, dashboard_peer, same, request_id, same->id, true, NULL);
         return;
     }
