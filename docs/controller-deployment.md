@@ -1,9 +1,13 @@
 # Controller build, deployment, and operations
 
-The controller uses the board addresses supplied at launch. Do not edit the C
-defaults when a network address changes. The current lab addresses supplied for
-this checkout are Board 1 `10.11.28.51`, Board 2 `10.11.28.152`, and Board 3
-`10.11.28.93`; treat these as replaceable configuration values.
+The controller uses configurable board addresses supplied at launch. The
+private Board 1 network configured here is `192.168.50.0/24`: Board 1 is
+`192.168.50.1`, Board 2 is `192.168.50.2`, and Board 3 is `192.168.50.3`.
+Board 2 and Board 3 addresses remain configurable in the environment file and
+at controller launch; do not edit the C defaults when an address changes.
+The DHCP reservations for Boards 2 and 3 are configured in the included
+networkd file but have not been physically verified. See the static IP fallback
+below if a reservation is not issued.
 
 The board protocol and UDP ports remain documented in
 [`network-protocol.md`](network-protocol.md): controller 35101, measurement
@@ -20,19 +24,19 @@ cmake --build build-controller -j4
 ctest --test-dir build-controller --output-on-failure
 ```
 
-Set Board 2 and Board 3 addresses when launching. The Board 1 listener defaults
-to `0.0.0.0`; set `CONTROLLER_BIND_IP` to a specific interface address if
-needed:
+Set Board 2 and Board 3 addresses when launching. For the private network,
+Board 1 listens on `192.168.50.1`:
 
 ```sh
-export BOARD2_IP=10.11.28.152
-export BOARD3_IP=10.11.28.93
-export CONTROLLER_BIND_IP=0.0.0.0
+export BOARD2_IP=192.168.50.2
+export BOARD3_IP=192.168.50.3
+export CONTROLLER_BIND_IP=192.168.50.1
 ./controller/scripts/run_controller.sh
 ```
 
-The values above are examples for the currently reported lab network. Update
-them whenever the boards receive different addresses. The startup script also
+The controller uses the configured private network by default when deployed
+with `deploy/systemd/controller.env.example`. Update these values whenever the
+boards receive different addresses. The startup script also
 accepts `COMMAND_TIMEOUT_MS`, `MEASUREMENT_TIMEOUT_MS`, `CLEANUP_TIMEOUT_MS`,
 `RETRIES`, and `CONTROLLER_BIN`. Defaults are 500 ms, 15 s, 1 s, and 2 retries.
 Use measurement timeouts long enough for the selected physical acquisition.
@@ -70,14 +74,60 @@ passes an SSH reachability check before it invokes SCP:
 
 ```sh
 TARGET_SSH_USER=debian \
-TARGET_SSH_ADDRESS=10.11.28.51 \
+TARGET_SSH_ADDRESS=192.168.50.1 \
 ./controller/scripts/build_deploy_arm64.sh
 ```
 
 `REMOTE_BINARY_PATH` can override the destination. The script uses existing SSH
 key/agent authentication; it contains no credentials. If SSH cannot reach the
-target, the script exits without running SCP. Do not run the transfer while the
-board is disconnected.
+target, the script exits without running SCP. Use `192.168.50.1` when deploying
+through the private Wi-Fi network, or set `TARGET_SSH_ADDRESS` to the currently
+reachable USB SSH address when deploying over USB.
+
+## Install the Board 1 private Wi-Fi network
+
+Run these commands on Board 1 while connected through its USB SSH connection.
+The installer changes only the SoftAp0 hostapd and networkd configuration,
+backs up prior files and service states under
+`/var/backups/circuitcheck-network/`, and verifies that the route to the SSH
+client remains on the same interface. Preserve `SSH_CONNECTION` through sudo so
+that route check is active. The installer requires systemd 249 or newer, an
+existing `SoftAp0` interface, hostapd, and an interactive terminal. It does not
+reboot the board.
+
+```sh
+cd /path/to/CircuitCheck-Shared
+sudo --preserve-env=SSH_CONNECTION ./deploy/network/install_board1_network.sh
+```
+
+Enter and confirm a Wi-Fi passphrase at the hidden prompt. It must contain
+8–63 printable ASCII characters. The generated `/etc/hostapd/SoftAp0.conf` is
+owned by root and mode 0600. The passphrase is not stored in this repository or
+passed as a command-line argument. The network has no advertised internet
+gateway or DNS server.
+
+Check the service, address, UDP ownership, Wi-Fi stations, controller STATUS,
+and recent errors with:
+
+```sh
+sudo ./deploy/network/verify_board1.sh
+```
+
+The script prints the backup path when installation succeeds. To restore the
+configuration and service states from that backup, run:
+
+```sh
+sudo ./deploy/network/rollback_board1_network.sh \
+  /var/backups/circuitcheck-network/BACKUP_TIMESTAMP-PID
+```
+
+After installation, connect Boards 2 and 3 to `CircuitCheck-Pro`. The requested
+DHCP reservations map Board 2 MAC `10:ca:bf:da:43:e2` to `192.168.50.2` and
+Board 3 MAC `10:ca:bf:da:3a:b0` to `192.168.50.3`. These reservations are
+configured but not physically verified. If a board does not receive its
+reservation, set its static address to `192.168.50.2/24` or `192.168.50.3/24`
+respectively, with no gateway and no DNS server. Keep the controller environment
+file aligned with the addresses actually in use.
 
 ## Install the systemd service
 
@@ -98,9 +148,11 @@ sudo install -D -o root -g root -m 0640 \
 sudoedit /etc/circuitcheck/controller.env
 ```
 
-Replace `CHANGE_ME` with current Board 2 and Board 3 IPv4 addresses before
-starting the service. Set `CONTROLLER_BIND_IP` and the four timeout/retry values
-there if defaults are unsuitable. The service waits for
+The example file already sets Board 1 to `192.168.50.1`, Board 2 to
+`192.168.50.2`, and Board 3 to `192.168.50.3`. Review and change those IPv4
+values if the configured DHCP reservations or static fallbacks differ. Set
+`CONTROLLER_BIND_IP` and the four timeout/retry values there if defaults are
+unsuitable. The service waits for
 `network-online.target`, restarts after nonzero exits, sends SIGTERM on stop, and
 allows up to 15 seconds for the controller's bilateral ABORT cleanup. Logs go
 to journald.
@@ -109,10 +161,17 @@ Enable and inspect it:
 
 ```sh
 sudo systemctl daemon-reload
-sudo systemctl enable --now circuit_controller.service
+sudo systemctl enable circuit_controller.service
+sudo systemctl restart circuit_controller.service
 sudo systemctl status circuit_controller.service
 sudo journalctl -u circuit_controller.service -f
 ```
+
+For an update to an already installed controller, transfer the new binary with
+`build_deploy_arm64.sh`, install it at `/usr/local/bin/circuit_controller`,
+install the updated environment example if the addresses changed, then run
+`sudo systemctl restart circuit_controller.service`. Restart is required for
+the running process to load the new executable and environment values.
 
 `network-online.target` only waits for link configuration when the matching
 wait-online service is enabled. For systemd-networkd use
@@ -134,7 +193,7 @@ Useful checks on Board 1:
 
 ```sh
 ip -4 -brief address show scope global
-ip route get 10.11.28.152
+ip route get 192.168.50.2
 ss -lunp | grep -E ':(35100|35101)\b'
 python3 controller/tools/controller_cli.py status
 sudo journalctl -u circuit_controller.service --since '-5 minutes'

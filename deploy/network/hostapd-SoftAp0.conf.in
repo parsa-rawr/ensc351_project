@@ -1,0 +1,12 @@
+interface=SoftAp0
+driver=nl80211
+ssid=CircuitCheck-Pro
+country_code=CA
+ieee80211d=1
+hw_mode=g
+channel=6
+ap_isolate=0
+wpa=2
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+wpa_passphrase=__PROMPTED_WIFI_PASSWORD__

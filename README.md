@@ -196,6 +196,11 @@ Run it with the station addresses for the project network:
   --board3-ip BOARD3_IP
 ```
 
+The Board 1 private Wi-Fi deployment uses `192.168.50.1/24`, with Board 2 at
+`192.168.50.2` and Board 3 at `192.168.50.3`. Addresses remain configurable;
+see [`docs/controller-deployment.md`](docs/controller-deployment.md) for the
+secure network installation, verification, and rollback steps.
+
 For localhost simulation, start `python3 controller/tools/mock_board.py --board 2`
 and `python3 controller/tools/mock_board.py --board 3` in separate terminals,
 then run `./build-controller/controller/circuit_controller`. The dashboard UDP

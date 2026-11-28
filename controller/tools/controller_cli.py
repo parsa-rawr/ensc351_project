@@ -80,7 +80,7 @@ def wait_for(test_id, timeout, response_timeout):
     latest = None
     while time.monotonic() < deadline:
         latest = request(f"GET_RESULT,{test_id}", response_timeout)
-        if latest.get("state") in TERMINAL or latest.get("error_message"):
+        if latest.get("state") in TERMINAL:
             return latest
         time.sleep(0.25)
     if latest is not None:
@@ -108,6 +108,8 @@ def main():
             if options.wait and response.get("test_id"):
                 response = wait_for(response["test_id"], options.wait_timeout, options.timeout)
         print_response(response)
+        if response.get("client_wait_timeout"):
+            return 1
         if response.get("error_message") and not (
                 options.command == "abort" and response.get("state") == "ABORTED"):
             return 2
@@ -120,8 +122,6 @@ def main():
             cleanup = response.get("cleanup_acknowledgements", {})
             return 0 if (cleanup.get("board2") == "confirmed"
                          and cleanup.get("board3") == "confirmed") else 2
-        if response.get("client_wait_timeout"):
-            return 1
         return 0
     except (OSError, TimeoutError, UnicodeError, json.JSONDecodeError, ValueError) as error:
         print(f"controller_cli: {error}", file=sys.stderr)

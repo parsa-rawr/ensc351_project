@@ -125,6 +125,23 @@ def successful_sequence():
         f.close()
 
 
+def duplicate_controller_instances_are_rejected():
+    f = Fixture()
+    try:
+        f.wait_online()
+        duplicate = subprocess.run(f.controller_args, capture_output=True, text=True,
+                                   timeout=3)
+        assert duplicate.returncode != 0, duplicate
+        assert "controller socket setup" in duplicate.stderr, duplicate.stderr
+        assert "Address already in use" in duplicate.stderr, duplicate.stderr
+        assert f.controller.poll() is None, "original controller exited after duplicate bind"
+        status = f.request("STATUS")
+        assert status["board2_connected"] and status["board3_connected"], status
+        assert f.controller.poll() is None, "original controller stopped responding to STATUS"
+    finally:
+        f.close()
+
+
 def sequential_runs():
     f = Fixture()
     try:
@@ -210,6 +227,89 @@ def dashboard_cli_commands():
                                  capture_output=True, text=True, timeout=8)
         assert aborted.returncode == 0, (aborted.stdout, aborted.stderr)
         assert json.loads(aborted.stdout)["state"] == "ABORTED"
+    finally:
+        f.close()
+
+
+def cli_abort_waits_for_bilateral_cleanup():
+    f = Fixture(board2_args=("--no-result", "--drop", "ABORT=1"),
+                board3_args=("--drop", "ABORT=1"),
+                cleanup_timeout=1200, measurement_timeout=8000)
+    process = None
+    try:
+        f.wait_online()
+        started = f.run("cli-abort-pending", "RC", "NONE")
+        f.wait_state(started["test_id"], "RUNNING")
+        cli_started = time.monotonic()
+        process = subprocess.Popen(
+            [sys.executable, CLI, "--timeout", "0.5", "abort", started["test_id"],
+             "--wait", "--wait-timeout", "5"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+        pending = None
+        deadline = cli_started + 1.0
+        while time.monotonic() < deadline and process.poll() is None:
+            pending = f.request(f"GET_RESULT,{started['test_id']}")
+            if pending["test_progress"] == "aborting_stimulus":
+                break
+            time.sleep(0.02)
+
+        assert pending is not None, "no controller status observed during CLI abort wait"
+        assert pending["state"] == "RUNNING", pending
+        assert pending["test_progress"] == "aborting_stimulus", pending
+        assert pending["error_message"] == "abort requested by dashboard", pending
+        assert pending["cleanup_acknowledgements"] == {
+            "board2": "pending", "board3": "pending"}, pending
+        assert process.poll() is None, "CLI returned before cleanup acknowledgements arrived"
+
+        stdout, stderr = process.communicate(timeout=7)
+        elapsed = time.monotonic() - cli_started
+        assert process.returncode == 0, (process.returncode, stdout, stderr)
+        result = json.loads(stdout)
+        assert result["state"] == "ABORTED", result
+        assert result["cleanup_acknowledgements"] == {
+            "board2": "confirmed", "board3": "confirmed"}, result
+        assert elapsed >= 0.8, elapsed
+    finally:
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.communicate(timeout=2)
+        f.close()
+
+
+def cli_wait_timeout_and_terminal_errors_keep_exit_codes():
+    f = Fixture(board2_args=("--no-result", "--drop", "ABORT=all"),
+                board3_args=("--drop", "ABORT=all"),
+                cleanup_timeout=300, measurement_timeout=8000, retries=0)
+    try:
+        f.wait_online()
+        first = f.run("cli-abort-timeout", "RC", "NONE")
+        f.wait_state(first["test_id"], "RUNNING")
+        timed_out = subprocess.run(
+            [sys.executable, CLI, "--timeout", "0.5", "abort", first["test_id"],
+             "--wait", "--wait-timeout", "0.05"],
+            capture_output=True, text=True, timeout=4)
+        timeout_status = json.loads(timed_out.stdout)
+        assert timed_out.returncode == 1, (timed_out.returncode, timeout_status,
+                                           timed_out.stderr)
+        assert timeout_status["state"] == "RUNNING", timeout_status
+        assert timeout_status["client_wait_timeout"] is True, timeout_status
+        assert timeout_status["error_message"] == "abort requested by dashboard", timeout_status
+
+        cleanup_failure = f.wait_state(first["test_id"], "FAILED", timeout=2)
+        assert cleanup_failure["test_progress"] == "cleanup_failed", cleanup_failure
+        assert "ABORT unconfirmed" in cleanup_failure["error_message"], cleanup_failure
+
+        second = f.run("cli-abort-cleanup-failed", "RC", "NONE")
+        f.wait_state(second["test_id"], "RUNNING")
+        failed = subprocess.run(
+            [sys.executable, CLI, "--timeout", "0.5", "abort", second["test_id"],
+             "--wait", "--wait-timeout", "3"],
+            capture_output=True, text=True, timeout=5)
+        failed_status = json.loads(failed.stdout)
+        assert failed.returncode == 2, (failed.returncode, failed_status, failed.stderr)
+        assert failed_status["state"] == "FAILED", failed_status
+        assert "ABORT unconfirmed" in failed_status["error_message"], failed_status
     finally:
         f.close()
 
@@ -413,9 +513,12 @@ def mock_board3_local_stimulus_timeout():
 
 
 successful_sequence()
+duplicate_controller_instances_are_rejected()
 sequential_runs()
 seeded_delay_and_loss_stress()
 dashboard_cli_commands()
+cli_abort_waits_for_bilateral_cleanup()
+cli_wait_timeout_and_terminal_errors_keep_exit_codes()
 faulty_result_and_duplicate_request()
 command_retry_and_measurement_timeout()
 requested_abort()

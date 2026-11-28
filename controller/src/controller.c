@@ -111,8 +111,6 @@ static int openUdp(const char *ip, unsigned port)
 {
     int fd = socket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0) return -1;
-    int enabled = 1;
-    (void)setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &enabled, sizeof(enabled));
     struct sockaddr_in address = { .sin_family = AF_INET, .sin_port = htons((uint16_t)port) };
     if (inet_pton(AF_INET, ip, &address.sin_addr) != 1) {
         close(fd);

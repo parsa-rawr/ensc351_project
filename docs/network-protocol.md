@@ -4,7 +4,9 @@ This document defines the UDP interface for the Board 1 controller and the
 Board 2/Board 3 stations. Messages are UTF-8, comma-delimited text datagrams
 with no trailing newline. The controller accepts IPv4 board addresses through
 `--board2-ip` and `--board3-ip`; the board UDP ports are fixed by this version
-of the protocol.
+of the protocol. The current Board 1 private network deployment uses
+`192.168.50.1` for Board 1, `192.168.50.2` for Board 2, and `192.168.50.3` for
+Board 3. These addresses are deployment defaults, not protocol requirements.
 
 ## Ports and message routing
 
