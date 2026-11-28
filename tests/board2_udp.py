@@ -43,9 +43,9 @@ def decode_result(client, test_id, kind, fault):
 
 
 @contextlib.contextmanager
-def station(scenario):
+def station(scenario, *options):
     with subprocess.Popen(
-        [sys.argv[1], "--simulate", "--scenario", scenario],
+        [sys.argv[1], "--simulate", "--scenario", scenario, *options],
         stdout=subprocess.PIPE, text=True,
     ) as process, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as client:
         assert "listening" in process.stdout.readline(), "Failed to start Board 2"
@@ -134,20 +134,32 @@ with station("normal") as client, socket.socket(socket.AF_INET, socket.SOCK_DGRA
     arm(client, "pwm-3", "PWM")
     _, data = decode_result(client, "pwm-3", "PWM", "NONE")
     assert abs(data["frequency_hz"] - 20) < 0.5 and data["cycles"] >= 18, data
+    assert abs(data["duty_cycle_pct"] - 50) < 2 and data["expected_duty_cycle_pct"] == 50, data
     send(client, "ACK,pwm-3,RESULT")
 
 for scenario, kind, expected_fault in (
     ("divider-wrong", "DIVIDER", "WRONG_VALUE"),
     ("rc-fast", "RC", "WRONG_VALUE"),
     ("pwm-wrong", "PWM", "WRONG_FREQ"),
+    ("pwm-duty", "PWM", "WRONG_VALUE"),
     ("no-signal", "RC", "NO_SIGNAL"),
 ):
     with station(scenario) as client:
         arm(client, "fault-test", kind)
         _, data = decode_result(client, "fault-test", kind, expected_fault)
+        if scenario == "pwm-duty":
+            assert abs(data["frequency_hz"] - 20) < 0.5, data
+            assert abs(data["duty_cycle_pct"] - 30) < 2, data
+            assert data["message"] == "PWM duty cycle outside tolerance"
         if scenario == "no-signal":
             assert data["charge_tau_s"] is None and data["discharge_tau_s"] is None
             assert [sample["phase"] for sample in data["samples"]] == ["prepare", "prepare"]
+
+with station("pwm-inverted", "--pwm-active-low", "--pwm-duty", "30") as client:
+    arm(client, "inverted-pwm", "PWM")
+    _, data = decode_result(client, "inverted-pwm", "PWM", "NONE")
+    assert abs(data["duty_cycle_pct"] - 30) < 2, data
+    assert abs(data["frequency_hz"] - 20) < 0.5, data
 
 with station("adc-error") as client:
     for _ in range(2):

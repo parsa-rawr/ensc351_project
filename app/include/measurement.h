@@ -23,14 +23,16 @@ typedef struct {
     double start, previous_time, previous_v;
     double first_signal, peak, charge_10, charge_60, discharge_85, discharge_35;
     double fall_started, last_edge;
-    bool pwm_high;
+    double pwm_inactive_edge, pwm_active_seconds, pwm_cycle_seconds;
+    bool pwm_active;
     Rc_trace_point rc_trace[RC_TRACE_CAPACITY];
     unsigned rc_trace_count, rc_trace_slot;
     Measurement_stats volts, sample_ms, period_ms;
 } Measurement;
 
 typedef struct {
-    double divider_v, rc_tau_s, supply_v, pwm_hz, pwm_threshold_v;
+    double divider_v, rc_tau_s, supply_v, pwm_hz, pwm_threshold_v, pwm_duty_pct;
+    bool pwm_active_low;
 } Measurement_expectations;
 
 const char *Measurement_name(Measurement_kind kind);

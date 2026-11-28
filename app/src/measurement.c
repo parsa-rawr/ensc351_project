@@ -11,6 +11,7 @@ static const double endpoint_tolerance = 0.10;
 static const double signal_floor = 0.08;
 static const double start_timeout = 3.0;
 static const double rc_phase_time_constants = 7.0;
+static const double pwm_duty_tolerance_pct = 10.0;
 
 const char *Measurement_name(Measurement_kind kind)
 {
@@ -32,7 +33,7 @@ void Measurement_begin(Measurement *m, Measurement_kind kind, double now)
 {
     *m = (Measurement){
         .kind = kind, .start = now, .first_signal = NAN, .last_edge = NAN, .fall_started = NAN,
-        .charge_10 = NAN, .charge_60 = NAN, .discharge_85 = NAN, .discharge_35 = NAN,
+        .pwm_inactive_edge = NAN, .charge_10 = NAN, .charge_60 = NAN, .discharge_85 = NAN, .discharge_35 = NAN,
     };
 }
 
@@ -142,17 +143,27 @@ static bool sampleRc(Measurement *m, const Measurement_expectations *e,
 static bool samplePwm(Measurement *m, const Measurement_expectations *e,
                       double time, double volts)
 {
-    // Arm after observing LOW. Interpolate the upper threshold on the next rise.
-    const double high = e->pwm_threshold_v + 0.05;
-    const double low = e->pwm_threshold_v - 0.05;
-    if (!m->volts.count) m->pwm_high = volts > low;
-    if (volts <= low) m->pwm_high = false;
-    if (!m->pwm_high && volts >= high) {
-        double edge = crossing(m, time, volts, high);
+    const double polarity = e->pwm_active_low ? -1 : 1;
+    const double level = polarity * (volts - e->pwm_threshold_v);
+    const double hysteresis = 0.05;
+    if (!m->volts.count) m->pwm_active = level > -hysteresis;
+
+    if (m->pwm_active && level <= -hysteresis) {
+        m->pwm_inactive_edge = crossing(m, time, volts, e->pwm_threshold_v - polarity * hysteresis);
+        m->pwm_active = false;
+    } else if (!m->pwm_active && level >= hysteresis) {
+        double edge = crossing(m, time, volts, e->pwm_threshold_v + polarity * hysteresis);
         if (isnan(m->first_signal)) m->first_signal = edge;
-        if (!isnan(m->last_edge)) add(&m->period_ms, (edge - m->last_edge) * 1000);
+        if (isfinite(m->last_edge)) {
+            double period = edge - m->last_edge;
+            add(&m->period_ms, period * 1000);
+            if (m->pwm_inactive_edge > m->last_edge && m->pwm_inactive_edge < edge) {
+                m->pwm_active_seconds += m->pwm_inactive_edge - m->last_edge;
+                m->pwm_cycle_seconds += period;
+            }
+        }
         m->last_edge = edge;
-        m->pwm_high = true;
+        m->pwm_active = true;
     }
     add(&m->volts, volts);
     if (isnan(m->first_signal)) return time - m->start >= start_timeout;
@@ -221,17 +232,28 @@ static const char *pwmFields(const Measurement *m, const Measurement_expectation
                              char *fields, size_t size)
 {
     double frequency = m->period_ms.count ? 1000 * m->period_ms.count / m->period_ms.sum : NAN;
-    char frequency_buffer[32];
+    double duty = m->pwm_cycle_seconds > 0 ? 100 * m->pwm_active_seconds / m->pwm_cycle_seconds : NAN;
+    const char *fault = "NONE";
+    const char *message = "";
+    if (!isfinite(frequency)) {
+        fault = "NO_SIGNAL";
+    } else if (m->period_ms.count < 2 ||
+               m->period_ms.minimum < 1000 / (1.10 * e->pwm_hz) ||
+               m->period_ms.maximum > 1000 / (0.90 * e->pwm_hz)) {
+        fault = "WRONG_FREQ";
+    } else if (!isfinite(duty) || fabs(duty - e->pwm_duty_pct) > pwm_duty_tolerance_pct) {
+        fault = "WRONG_VALUE";
+        message = ",\"message\":\"PWM duty cycle outside tolerance\"";
+    }
+    char frequency_buffer[32], duty_buffer[32];
     snprintf(fields, size,
              "\"frequency_hz\":%s,\"expected_hz\":%.6f,\"cycles\":%u,"
-             "\"min_v\":%.6f,\"max_v\":%.6f",
+             "\"duty_cycle_pct\":%s,\"expected_duty_cycle_pct\":%.6f,"
+             "\"min_v\":%.6f,\"max_v\":%.6f%s",
              jsonNumber(frequency, frequency_buffer), e->pwm_hz, m->period_ms.count,
-             m->volts.minimum, m->volts.maximum);
-    if (!isfinite(frequency)) return "NO_SIGNAL";
-    if (m->period_ms.count < 2 ||
-        m->period_ms.minimum < 1000 / (1.10 * e->pwm_hz) ||
-        m->period_ms.maximum > 1000 / (0.90 * e->pwm_hz)) return "WRONG_FREQ";
-    return "NONE";
+             jsonNumber(duty, duty_buffer), e->pwm_duty_pct, m->volts.minimum, m->volts.maximum,
+             message);
+    return fault;
 }
 
 static bool appendRcTrace(const Measurement *m, char *json, size_t size, size_t *used)

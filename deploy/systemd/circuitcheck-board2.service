@@ -1,0 +1,13 @@
+[Unit]
+Description=CircuitCheck Pro Board 2 measurement station
+After=network.target
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/circuitcheck-board2.env
+ExecStart=/usr/local/bin/circuitcheck-board2 $BOARD2_OPTIONS
+Restart=on-failure
+RestartSec=1s
+
+[Install]
+WantedBy=multi-user.target

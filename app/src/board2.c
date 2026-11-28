@@ -15,7 +15,7 @@
 enum { BOARD_PORT = 35102, MAX_TOKEN = 128, MAX_PACKET = 1450, MAX_TESTS = 4096 };
 typedef enum { RUNNING, RESULT_PENDING, COMPLETE, ABORTED, FAILED } Test_state;
 typedef enum {
-    SIM_NORMAL, SIM_DIVIDER_WRONG, SIM_RC_FAST, SIM_PWM_WRONG, SIM_NO_SIGNAL, SIM_ADC_ERROR
+    SIM_NORMAL, SIM_DIVIDER_WRONG, SIM_RC_FAST, SIM_PWM_WRONG, SIM_PWM_DUTY, SIM_PWM_INVERTED, SIM_NO_SIGNAL, SIM_ADC_ERROR
 } Sim_case;
 
 typedef struct {
@@ -83,7 +83,8 @@ static bool parsePair(Options *o, const char *key, const char *value)
     }
     if (!strcmp(key, "--scenario")) {
         const char *const names[] = {
-            "normal", "divider-wrong", "rc-fast", "pwm-wrong", "no-signal", "adc-error"
+            "normal", "divider-wrong", "rc-fast", "pwm-wrong", "pwm-duty", "pwm-inverted",
+            "no-signal", "adc-error"
         };
         for (unsigned i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
             if (!strcmp(value, names[i])) {
@@ -106,6 +107,7 @@ static bool parsePair(Options *o, const char *key, const char *value)
     if (!strcmp(key, "--divider-v")) return parseNumber(value, 0.20, 3.6, &o->expected.divider_v);
     if (!strcmp(key, "--rc-tau")) return parseNumber(value, 0.10, 5, &o->expected.rc_tau_s);
     if (!strcmp(key, "--pwm-hz")) return parseNumber(value, 1, 100, &o->expected.pwm_hz);
+    if (!strcmp(key, "--pwm-duty")) return parseNumber(value, 5, 95, &o->expected.pwm_duty_pct);
     if (!strcmp(key, "--pwm-threshold"))
         return parseNumber(value, 0.10, 3.50, &o->expected.pwm_threshold_v);
     return false;
@@ -116,12 +118,14 @@ static bool parseOptions(Options *o, int argc, char **argv)
     *o = (Options){
         .hardware = { .spi_device = "/dev/spidev0.0", .reference_volts = 3.3 },
         .expected = { .divider_v = 1.65, .rc_tau_s = 0.5, .supply_v = 3.3,
-                      .pwm_hz = 20, .pwm_threshold_v = 1.65 },
+                      .pwm_hz = 20, .pwm_threshold_v = 1.65, .pwm_duty_pct = 50 },
         .channels = { 0, 2, 1 }
     };
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--simulate")) {
             o->hardware.simulate = true;
+        } else if (!strcmp(argv[i], "--pwm-active-low")) {
+            o->expected.pwm_active_low = true;
         } else if (i + 1 < argc && parsePair(o, argv[i], argv[i + 1])) {
             i++;
         } else {
@@ -202,13 +206,17 @@ static bool readSample(Station *s, const Options *o, double now, double *volts)
         return Hardware_readVoltage(s->hardware, o->channels[kind], &raw, volts);
 
     double elapsed = now - s->measurement.start;
-    if (o->scenario == SIM_NO_SIGNAL || elapsed < 0.2) {
-        *volts = 0;
+    if (kind == MEASURE_PWM) {
+        double frequency = o->scenario == SIM_PWM_WRONG ? 10 : 20;
+        double duty = o->scenario == SIM_PWM_DUTY || o->scenario == SIM_PWM_INVERTED ? 0.30 : 0.50;
+        bool active = elapsed >= 0.2 && o->scenario != SIM_NO_SIGNAL &&
+                      fmod((elapsed - 0.2) * frequency, 1.0) < duty;
+        bool high = active != (o->scenario == SIM_PWM_INVERTED);
+        *volts = high ? 2.8 : 0.4;
         return true;
     }
-    if (kind == MEASURE_PWM) {
-        double frequency = o->scenario == SIM_PWM_WRONG ? 11 : 20;
-        *volts = fmod((elapsed - 0.2) * frequency, 1.0) < 0.5 ? 2.8 : 0.4;
+    if (o->scenario == SIM_NO_SIGNAL || elapsed < 0.2) {
+        *volts = 0;
         return true;
     }
     if (kind == MEASURE_RC) {
@@ -288,7 +296,10 @@ static void arm(Station *s, const Options *o, Test_record *test, Measurement_kin
     s->sim_high = false;
     s->sim_time = 0;
     s->sample_at = now + Measurement_interval(kind);
-    Measurement_sample(&s->measurement, &o->expected, now, hardware.simulate ? 0 : volts);
+    if (hardware.simulate) {
+        volts = kind == MEASURE_PWM && o->scenario == SIM_PWM_INVERTED ? 2.8 : 0;
+    }
+    Measurement_sample(&s->measurement, &o->expected, now, volts);
     reply(s->socket_fd, &test->owner, "ACK", test->id, "ARM");
 }
 
@@ -421,7 +432,7 @@ int main(int argc, char **argv)
     const char *usage = "Usage: board2_measurement [--simulate [--scenario CASE]] [--spi PATH]\n"
         "  [--divider-channel N] [--rc-channel N] [--pwm-channel N]\n"
         "  [--vref V] [--supply V] [--divider-v V] [--rc-tau SECONDS]\n"
-        "  [--pwm-hz HZ] [--pwm-threshold V]\n";
+        "  [--pwm-hz HZ] [--pwm-duty PERCENT] [--pwm-threshold V] [--pwm-active-low]\n";
     if (argc == 2 && !strcmp(argv[1], "--help")) {
         fputs(usage, stdout);
         return 0;
