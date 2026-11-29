@@ -10,7 +10,7 @@ if(DEPLOY_DIR)
 endif()
 
 add_executable(board2_measurement src/board2.c src/measurement.c)
-target_include_directories(board2_measurement PRIVATE include)
+target_include_directories(board2_measurement PRIVATE include "${PROJECT_SOURCE_DIR}/protocol")
 target_link_libraries(board2_measurement PRIVATE hal m)
 if(DEPLOY_DIR)
     add_custom_command(TARGET board2_measurement POST_BUILD

@@ -85,6 +85,15 @@ with station("normal", "--divider-v", "1.47") as client:
     assert tight["tolerance_pct"] == 10 and loose["tolerance_pct"] == 15
     assert tight["measured_v"] == loose["measured_v"]
     send(client, "ACK,loose,RESULT")
+    arm(client, "custom-divider", "DIVIDER,5,22000,21000")
+    send(client, "ARM,custom-divider,DIVIDER,5,22000,19000")
+    expect(client, "ERROR,custom-divider,COMPONENT_MISMATCH")
+    _, custom = decode_result(client, "custom-divider", "DIVIDER", "NONE")
+    assert custom["components"] == [22000, 21000] and custom["expected_v"] == 1.611628
+    assert custom["measured_v"] == tight["measured_v"]
+    send(client, "ACK,custom-divider,RESULT")
+    send(client, "ARM,bad-rc,RC,0,50000,1")
+    expect(client, "ERROR,bad-rc,BAD_COMMAND")
 
 with station("normal") as client, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as stranger:
     stranger.settimeout(1)

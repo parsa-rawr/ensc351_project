@@ -53,6 +53,15 @@ Use `--help` for all flags. Match `--vref`, `--supply`, `--divider-v`, `--rc-tau
 
 ## Results and retries
 
+The controller can append component settings to the measurement request as
+`ARM,test_id,test_type,tolerance_pct,first,second`. `first,second` are the
+upper and lower resistors (Ω) for DIVIDER, or series resistance (Ω) and
+capacitance (nF) for RC. A tolerance of `0` uses the station default. Board 2
+computes the divider target from its configured drive voltage and the resistor
+ratio, or the RC target from R × C. It applies the selected tolerance to the
+computed target and echoes `components` in the result. Custom RC values must
+give a 0.1–2 s time constant. Board 2 still captures the full discharge.
+
 Split `RESULT,test_id,JSON_payload` at the first two commas. The full remainder is JSON. The shared fields are `test_type`, `status` (`PASS` or `FAIL`), `fault`, `simulated`, and `sample_interval_ms` with `min`, `mean`, `max`, `jitter_pp` (peak to peak), and interval `count`.
 
 | Test | Result fields |

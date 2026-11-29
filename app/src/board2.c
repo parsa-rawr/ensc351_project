@@ -29,7 +29,7 @@ typedef struct {
     struct sockaddr_in owner;
     char id[MAX_TOKEN + 1];
     Measurement_kind kind;
-    unsigned tolerance_pct;
+    Test_settings settings;
     Test_state state;
     char *result;
     const char *error;
@@ -43,6 +43,7 @@ typedef struct {
     Test_record *active;
     Hardware *hardware;
     Measurement measurement;
+    Measurement_expectations expected;
     double sample_at, sim_time;
     bool sim_high;
 } Station;
@@ -257,10 +258,10 @@ static void acquire(Station *s, const Options *o)
     // Hardware instead skips missed slots and records the real SPI sample times.
     s->sample_at += interval;
     if (!simulated && s->sample_at <= after) s->sample_at = after + interval;
-    if (!Measurement_sample(&s->measurement, &o->expected, timestamp, volts)) return;
+    if (!Measurement_sample(&s->measurement, &s->expected, timestamp, volts)) return;
 
     char json[MAX_PACKET - MAX_TOKEN - 16];
-    if (!Measurement_json(&s->measurement, &o->expected, simulated, json, sizeof(json))
+    if (!Measurement_json(&s->measurement, &s->expected, simulated, json, sizeof(json))
         || !(s->active->result = strdup(json))) {
         failAcquisition(s, "RESULT_ENCODING");
         return;
@@ -294,28 +295,37 @@ static void arm(Station *s, const Options *o, Test_record *test, Measurement_kin
     }
     double now = monotonic();
     Measurement_begin(&s->measurement, kind, now);
-    s->measurement.tolerance_pct = test->tolerance_pct;
+    s->measurement.settings = test->settings;
+    s->expected = o->expected;
+    if (test->settings.first && kind == MEASURE_DIVIDER) {
+        s->expected.divider_v = o->expected.supply_v * test->settings.second
+                              / ((double)test->settings.first + test->settings.second);
+    } else if (test->settings.first && kind == MEASURE_RC) {
+        s->expected.rc_tau_s = (double)test->settings.first * test->settings.second / 1e9;
+    }
     s->sim_high = false;
     s->sim_time = 0;
     s->sample_at = now + Measurement_interval(kind);
     if (hardware.simulate) {
         volts = kind == MEASURE_PWM && o->scenario == SIM_PWM_INVERTED ? 2.8 : 0;
     }
-    Measurement_sample(&s->measurement, &o->expected, now, volts);
+    Measurement_sample(&s->measurement, &s->expected, now, volts);
     reply(s->socket_fd, &test->owner, "ACK", test->id, "ARM");
 }
 
 static void handleArm(Station *s, const Options *o, Test_record *test,
                       const struct sockaddr_in *peer, const char *id, Measurement_kind kind,
-                      unsigned tolerance_pct)
+                      Test_settings settings)
 {
     if (test) {
         if (test->state == ABORTED) {
             reply(s->socket_fd, peer, "ERROR", id, "ABORTED");
         } else if (test->kind != kind) {
             reply(s->socket_fd, peer, "ERROR", id, "TEST_TYPE_MISMATCH");
-        } else if (test->tolerance_pct != tolerance_pct) {
+        } else if (test->settings.tolerance_pct != settings.tolerance_pct) {
             reply(s->socket_fd, peer, "ERROR", id, "TOLERANCE_MISMATCH");
+        } else if (!sameComponents(test->settings, settings)) {
+            reply(s->socket_fd, peer, "ERROR", id, "COMPONENT_MISMATCH");
         } else if (test->state == FAILED) {
             reply(s->socket_fd, peer, "ERROR", id, test->error);
         } else {
@@ -327,7 +337,7 @@ static void handleArm(Station *s, const Options *o, Test_record *test,
     } else {
         test = newTest(s, id, peer);
         if (test) {
-            test->tolerance_pct = tolerance_pct;
+            test->settings = settings;
             arm(s, o, test, kind);
         }
     }
@@ -383,21 +393,11 @@ static void handlePacket(Station *s, const Options *o, char *packet,
     }
     if (!strcmp(packet, "ARM") && value) {
         char *selected = strchr(value, ',');
-        unsigned tolerance_pct = 0;
-        if (selected) {
-            *selected++ = '\0';
-            if (!strcmp(selected, "5")) tolerance_pct = 5;
-            else if (!strcmp(selected, "10")) tolerance_pct = 10;
-            else if (!strcmp(selected, "15")) tolerance_pct = 15;
-            else if (!strcmp(selected, "20")) tolerance_pct = 20;
-            else {
-                reply(s->socket_fd, peer, "ERROR", id, "BAD_COMMAND");
-                return;
-            }
-        }
+        if (selected) *selected++ = '\0';
         Measurement_kind kind;
-        if (Measurement_kindFromName(value, &kind)) {
-            handleArm(s, o, test, peer, id, kind, tolerance_pct);
+        Test_settings settings;
+        if (Measurement_kindFromName(value, &kind) && parseTestSettings(value, selected, &settings)) {
+            handleArm(s, o, test, peer, id, kind, settings);
             return;
         }
     }

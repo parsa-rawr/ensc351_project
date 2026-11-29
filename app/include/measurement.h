@@ -2,6 +2,7 @@
 #define MEASUREMENT_H
 
 #include "hal/hardware.h"
+#include "test_settings.h"
 #include <stddef.h>
 
 typedef enum { MEASURE_DIVIDER, MEASURE_RC, MEASURE_PWM } Measurement_kind;
@@ -20,7 +21,7 @@ typedef struct {
 
 typedef struct {
     Measurement_kind kind;
-    unsigned tolerance_pct;
+    Test_settings settings;
     double start, previous_time, previous_v;
     double first_signal, peak, charge_10, charge_60, discharge_85, discharge_35;
     double fall_started, last_edge;

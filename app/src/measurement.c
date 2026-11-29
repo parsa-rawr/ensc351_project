@@ -10,6 +10,7 @@ static const char *const names[] = { "DIVIDER", "RC", "PWM" };
 static const double endpoint_tolerance = 0.10;
 static const double signal_floor = 0.08;
 static const double start_timeout = 3.0;
+static const double rc_stimulus_phase_s = 3.5;
 static const double rc_phase_time_constants = 7.0;
 static const double pwm_duty_tolerance_pct = 10.0;
 
@@ -65,9 +66,11 @@ static void recordCrossing(const Measurement *m, double time, double volts,
     if (bracket) *out = crossing(m, time, volts, level);
 }
 
-static bool sampleDivider(Measurement *m, double time, double volts)
+static bool sampleDivider(Measurement *m, const Measurement_expectations *e,
+                          double time, double volts)
 {
-    if (isnan(m->first_signal) && volts >= signal_floor) m->first_signal = time;
+    double floor = m->settings.first ? fmin(signal_floor, e->divider_v * 0.5) : signal_floor;
+    if (isnan(m->first_signal) && volts >= floor) m->first_signal = time;
     if (isnan(m->first_signal)) {
         m->previous_v = volts;
         return time - m->start >= start_timeout;
@@ -132,9 +135,11 @@ static bool sampleRc(Measurement *m, const Measurement_expectations *e,
         complete = time - m->start >= start_timeout;
     } else if (!isnan(m->fall_started)) {
         // RESULT triggers the controller's ABORT. Give Board 3 its full low phase first.
-        complete = time - m->fall_started >= rc_phase_time_constants * e->rc_tau_s;
+        double capture = m->settings.first ? rc_stimulus_phase_s : rc_phase_time_constants * e->rc_tau_s;
+        complete = time - m->fall_started >= capture;
     } else {
-        complete = time - m->first_signal >= 15 * e->rc_tau_s;
+        double timeout = m->settings.first ? 2 * rc_stimulus_phase_s + 0.5 : 15 * e->rc_tau_s;
+        complete = time - m->first_signal >= timeout;
     }
     sampleRcTrace(m, e->rc_tau_s, time, volts, complete);
     return complete;
@@ -176,7 +181,7 @@ bool Measurement_sample(Measurement *m, const Measurement_expectations *e,
     if (m->previous_time != 0) add(&m->sample_ms, (time - m->previous_time) * 1000);
     bool complete = false;
     switch (m->kind) {
-    case MEASURE_DIVIDER: complete = sampleDivider(m, time, volts); break;
+    case MEASURE_DIVIDER: complete = sampleDivider(m, e, time, volts); break;
     case MEASURE_RC: complete = sampleRc(m, e, time, volts); break;
     case MEASURE_PWM: complete = samplePwm(m, e, time, volts); break;
     }
@@ -202,7 +207,8 @@ static const char *dividerFields(const Measurement *m, const Measurement_expecta
              "\"measured_v\":%.6f,\"expected_v\":%.6f,\"min_v\":%.6f,\"max_v\":%.6f",
              mean, e->divider_v, minimum, maximum);
     if (isnan(m->first_signal)) return "NO_SIGNAL";
-    double tolerance = m->tolerance_pct ? e->divider_v * m->tolerance_pct / 100.0 : endpoint_tolerance;
+    unsigned percent = m->settings.tolerance_pct;
+    double tolerance = percent ? e->divider_v * percent / 100.0 : endpoint_tolerance;
     if (minimum < e->divider_v - tolerance || maximum > e->divider_v + tolerance) return "WRONG_VALUE";
     return "NONE";
 }
@@ -220,11 +226,16 @@ static const char *rcFields(const Measurement *m, const Measurement_expectations
              jsonNumber(charge, charge_buffer), jsonNumber(discharge, discharge_buffer),
              e->rc_tau_s, m->peak, m->previous_v);
     if (isnan(m->first_signal)) return "NO_SIGNAL";
-    double tolerance = e->rc_tau_s * (m->tolerance_pct ? m->tolerance_pct / 100.0 : 0.25);
+    unsigned percent = m->settings.tolerance_pct;
+    double tolerance = e->rc_tau_s * (percent ? percent / 100.0 : 0.25);
+    // A slower circuit reaches only part of the drive voltage during the fixed high phase.
+    double residual = m->settings.first ? exp(-rc_stimulus_phase_s / (e->rc_tau_s + tolerance)) : 0;
+    double minimum_peak = e->supply_v * (1 - residual) - endpoint_tolerance;
+    double maximum_final = e->supply_v * residual + endpoint_tolerance;
     if (!isfinite(charge) || !isfinite(discharge) ||
         fabs(charge - e->rc_tau_s) > tolerance || fabs(discharge - e->rc_tau_s) > tolerance ||
-        fabs(m->peak - e->supply_v) > endpoint_tolerance ||
-        m->previous_v > endpoint_tolerance) return "WRONG_VALUE";
+        m->peak < minimum_peak || m->peak > e->supply_v + endpoint_tolerance ||
+        m->previous_v > maximum_final) return "WRONG_VALUE";
     return "NONE";
 }
 
@@ -235,8 +246,9 @@ static const char *pwmFields(const Measurement *m, const Measurement_expectation
     double duty = m->pwm_cycle_seconds > 0 ? 100 * m->pwm_active_seconds / m->pwm_cycle_seconds : NAN;
     const char *fault = "NONE";
     const char *message = "";
-    double frequency_tolerance = m->tolerance_pct ? m->tolerance_pct / 100.0 : 0.10;
-    double duty_tolerance = m->tolerance_pct ? e->pwm_duty_pct * m->tolerance_pct / 100.0 : pwm_duty_tolerance_pct;
+    unsigned percent = m->settings.tolerance_pct;
+    double frequency_tolerance = percent ? percent / 100.0 : 0.10;
+    double duty_tolerance = percent ? e->pwm_duty_pct * percent / 100.0 : pwm_duty_tolerance_pct;
     if (!isfinite(frequency)) {
         fault = "NO_SIGNAL";
     } else if (m->period_ms.count < 2 ||
@@ -299,8 +311,14 @@ bool Measurement_json(const Measurement *m, const Measurement_expectations *e,
         interval->maximum - interval->minimum, interval->count);
     if (length < 0 || (size_t)length >= size) return false;
     size_t used = (size_t)length;
-    if (m->tolerance_pct) {
-        length = snprintf(json + used, size - used, ",\"tolerance_pct\":%u", m->tolerance_pct);
+    if (m->settings.tolerance_pct) {
+        length = snprintf(json + used, size - used, ",\"tolerance_pct\":%u", m->settings.tolerance_pct);
+        if (length < 0 || (size_t)length >= size - used) return false;
+        used += (size_t)length;
+    }
+    if (m->settings.first) {
+        length = snprintf(json + used, size - used, ",\"components\":[%u,%u]",
+                          m->settings.first, m->settings.second);
         if (length < 0 || (size_t)length >= size - used) return false;
         used += (size_t)length;
     }
