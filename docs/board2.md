@@ -31,6 +31,31 @@ systemctl is-active circuitcheck-board2.service
 
 If you deployed the ARM64 binary directly, use that file in the first command. On the next planned reboot, verify the unit returns to `active` and Board 1 receives a PONG. Optional flags can go in `/etc/circuitcheck-board2.env`, for example `BOARD2_OPTIONS="--pwm-active-low --pwm-threshold 1.2"`.
 
+## Run the RC baseline helper on Board 2
+
+Keep the Board 2 measurement service running. The helper serves a fresh MCP3208
+reading on UDP port 35104 for each probe from Board 3. Board 3 uses these readings
+to verify that the capacitor is at or below 0.10 V before acknowledging PREPARE.
+
+From the repository root on Board 2, build and run the helper:
+
+```sh
+cmake -S . -B build -DENABLE_HARDWARE=ON -DBUILD_TESTING=OFF
+cmake --build build --target board3_rc_io
+sudo python3 board3/rc_baseline.py \
+  --bind-ip 192.168.50.2 \
+  --board3-ip 192.168.50.198 \
+  --rc-library build/board3/libboard3_rc_io.so \
+  --adc-spi /dev/spidev0.0 \
+  --adc-channel 2 \
+  --adc-reference-volts 3.3
+```
+
+Match the helper's SPI device, channel, and reference voltage to the running
+measurement service. Board 3 must be configured with
+`--board2-baseline-ip 192.168.50.2`. Leave the helper running after it reports
+that it is listening, then run RC with Inject fault set to None on the dashboard.
+
 ## Wiring and timing for the first integration
 
 Use the existing [MCP3208 wiring](../README.md#mcp3208-wiring-bare-dip-16). Power off while changing connections, connect the grounds of Boards 2 and 3, and keep the signal inputs between ground and the ADC reference. Channels below refer to the [MCP3208 DIP package](https://ww1.microchip.com/downloads/en/DeviceDoc/21298E.pdf).
