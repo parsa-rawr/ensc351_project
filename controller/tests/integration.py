@@ -1,10 +1,12 @@
 """UDP integration tests for the controller and its two local mock stations."""
 import json
+import os
 from pathlib import Path
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 
 
@@ -16,7 +18,7 @@ CLI = str(Path(MOCK).with_name("controller_cli.py"))
 class Fixture:
     def __init__(self, board2=True, board3=True, board2_args=(), board3_args=(),
                  command_timeout=120, measurement_timeout=1200, cleanup_timeout=200,
-                 retries=2):
+                 retries=2, audio_fifo=""):
         self.processes = {}
         self.controller_args = [CONTROLLER, "--command-timeout-ms", str(command_timeout),
                                 "--cleanup-timeout-ms", str(cleanup_timeout),
@@ -30,7 +32,8 @@ class Fixture:
         if board3:
             self.start_board(3, board3_args)
         self.controller = subprocess.Popen(self.controller_args, stdout=subprocess.PIPE,
-                                           stderr=subprocess.STDOUT, text=True, bufsize=1)
+                                           stderr=subprocess.STDOUT, text=True, bufsize=1,
+                                           env={**os.environ, "CIRCUITCHECK_AUDIO_FIFO": audio_fifo})
         self.processes["controller"] = self.controller
 
     def start_board(self, number, extra=()):
@@ -515,6 +518,73 @@ def mock_board3_local_stimulus_timeout():
         f.close()
 
 
+def voice_announcements():
+    with tempfile.TemporaryDirectory() as directory:
+        path = os.path.join(directory, "events")
+        os.mkfifo(path, 0o600)
+        with os.fdopen(os.open(path, os.O_RDWR | os.O_NONBLOCK), "rb", buffering=0) as fifo:
+            f = Fixture(audio_fifo=path, cleanup_timeout=700,
+                        board2_args=("--duplicate-result", "--result-delay-ms", "1000"),
+                        board3_args=("--drop", "ABORT=1"), measurement_timeout=3000, retries=1)
+            try:
+                def expect(*cues):
+                    actual = (fifo.read(4096) or b"").decode().splitlines()
+                    assert actual == list(cues), (actual, cues)
+
+                f.wait_online()
+                expect("ready")
+                started = f.run("voice-pass", "DIVIDER")
+                assert f.run("voice-pass", "DIVIDER")["duplicate_request"]
+                expect("test_started")
+                test_id = started["test_id"]
+                deadline = time.monotonic() + 3
+                while time.monotonic() < deadline:
+                    pending = f.request(f"GET_RESULT,{test_id}")
+                    if pending["measurement_result"] is not None:
+                        break
+                    time.sleep(0.02)
+                assert pending["measurement_result"]["status"] == "PASS", pending
+                assert pending["cleanup_acknowledgements"]["board3"] == "pending", pending
+                expect()  # The RESULT exists, but the diagnostic is still in cleanup.
+                f.wait_state(test_id, "COMPLETED")
+                expect("diagnostic_passed")
+
+                active = f.run("voice-abort")
+                f.request(f"ABORT,{active['test_id']}")
+                f.wait_state(active["test_id"], "ABORTED")
+                expect("test_started", "test_aborted")
+
+                Fixture.finish(f.processes["board2"])
+                deadline = time.monotonic() + 4
+                while time.monotonic() < deadline and f.request("STATUS")["board2_connected"]:
+                    time.sleep(0.05)
+                assert not f.request("STATUS")["board2_connected"]
+                expect("board_disconnected")
+
+                f.start_board(2, ("--drop", "ABORT=all"))
+                f.wait_online()
+                unconfirmed = f.run("voice-execution-error")
+                result = f.wait_state(unconfirmed["test_id"], "FAILED")
+                assert result["measurement_result"]["status"] == "PASS", result
+                assert result["cleanup_acknowledgements"]["board2"] == "unconfirmed", result
+                expect("test_started", "system_error")
+
+                Fixture.finish(f.processes["board2"])
+                f.start_board(2, ("--result-status", "FAIL", "--duplicate-result"))
+                f.wait_online()
+                failed = f.run("voice-diagnostic-fail")
+                result = f.wait_state(failed["test_id"], "COMPLETED")
+                assert result["measurement_result"]["status"] == "FAIL", result
+                expect("test_started", "diagnostic_failed")
+
+                os.unlink(path)  # Audio transport disappears, while UDP continues.
+                silent = f.run("voice-unavailable")
+                f.wait_state(silent["test_id"], "COMPLETED")
+                expect()
+            finally:
+                f.close()
+
+
 successful_sequence()
 duplicate_controller_instances_are_rejected()
 sequential_runs()
@@ -531,4 +601,5 @@ graceful_shutdown_sends_abort()
 heartbeat_during_measurement_and_cleanup()
 board3_safe_stop_when_board2_is_unavailable()
 mock_board3_local_stimulus_timeout()
-print("PASS: controller sequencing, duplicate/late packets, bilateral cleanup, heartbeat, retries, timeouts, abort, validation, recovery, shutdown, and mock local watchdog.")
+voice_announcements()
+print("PASS: controller sequencing, duplicate/late packets, bilateral cleanup, heartbeat, retries, timeouts, abort, validation, recovery, shutdown, mock local watchdog, and voice events.")

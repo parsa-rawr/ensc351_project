@@ -17,6 +17,7 @@ typedef struct {
     unsigned measurement_timeout_ms;
     unsigned cleanup_timeout_ms;
     unsigned max_retries;
+    const char *audio_fifo;
 } Controller_config;
 
 int controller_run(const Controller_config *config,

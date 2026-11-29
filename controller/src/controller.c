@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -84,7 +85,22 @@ typedef struct {
     uint64_t nonce_seed;
     uint64_t test_counter;
     bool shutting_down;
+    bool ready_announced;
 } Controller;
+
+static void announce(const Controller *c, const char *cue)
+{
+    const char *path = c->config->audio_fifo;
+    if (!path || !*path) return;
+    /* Linux FIFO: O_RDWR avoids a SIGPIPE race if the audio reader exits.
+       Each cue fits in an atomic pipe write. A full or absent FIFO drops it. */
+    int fd = open(path, O_RDWR | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return;
+    struct stat file;
+    if (fstat(fd, &file) == 0 && S_ISFIFO(file.st_mode))
+        (void)write(fd, cue, strlen(cue));
+    close(fd);
+}
 
 static uint64_t monotonicNs(void)
 {
@@ -500,6 +516,12 @@ static void finalize(Controller *c, State state, const char *progress)
     putchar('\n');
     fflush(stdout);
     c->current = -1;
+    if (state == COMPLETED && test->has_result)
+        announce(c, test->diagnostic_pass ? "diagnostic_passed\n" : "diagnostic_failed\n");
+    else if (state == ABORTED)
+        announce(c, "test_aborted\n");
+    else if (state == FAILED)
+        announce(c, "system_error\n");
 }
 
 static bool sendCommand(Controller *c, Test_record *test, Wait_kind command, bool retry)
@@ -679,6 +701,7 @@ static void startTest(Controller *c, const char *request_id,
     } else {
         printf("TEST %s PREPARING %s %s\n", test->id, test->type, test->fault);
         fflush(stdout);
+        announce(c, "test_started\n");
     }
     sendDashboard(c, dashboard_peer, test, request_id, test->id, false, NULL);
 }
@@ -838,6 +861,10 @@ static void handleBoardPacket(Controller *c, char *packet,
         if (!was_online) {
             printf("BOARD %u ONLINE\n", source->number);
             fflush(stdout);
+            if (!c->ready_announced && c->boards[BOARD2].online && c->boards[BOARD3].online) {
+                c->ready_announced = true;
+                announce(c, "ready\n");
+            }
         }
         return;
     }
@@ -941,6 +968,7 @@ static void updateConnectivity(Controller *c, uint64_t now)
             board->online = false;
             printf("BOARD %u OFFLINE\n", board->number);
             fflush(stdout);
+            announce(c, "board_disconnected\n");
             if (c->current >= 0) {
                 char reason[128];
                 snprintf(reason, sizeof(reason), "Board %u heartbeat lost", board->number);
@@ -1044,6 +1072,7 @@ int controller_run(const Controller_config *config, const volatile sig_atomic_t 
     c.current = -1;
     if (!setup(&c)) {
         perror("controller socket setup");
+        announce(&c, "system_error\n");
         if (c.dashboard_fd >= 0) close(c.dashboard_fd);
         if (c.board_fd >= 0) close(c.board_fd);
         return 1;
@@ -1087,5 +1116,6 @@ int controller_run(const Controller_config *config, const volatile sig_atomic_t 
     }
     close(c.dashboard_fd);
     close(c.board_fd);
+    if (exit_status) announce(&c, "system_error\n");
     return exit_status;
 }

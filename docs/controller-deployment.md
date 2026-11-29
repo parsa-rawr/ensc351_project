@@ -180,6 +180,9 @@ wait-online service is enabled. For systemd-networkd use
 network manager. Check `systemctl list-dependencies network-online.target` if
 the controller starts before its route is ready.
 
+For optional USB speaker announcements, see the
+[Board 1 audio setup](controller-audio.md).
+
 ## Network configuration and troubleshooting
 
 All three stations must use the same reachable IPv4 network, and the remote

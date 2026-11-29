@@ -37,6 +37,7 @@ static void usage(FILE *stream)
           "  --cleanup-timeout-ms N        ABORT confirmation deadline (default 1000)\n"
           "  --retries N                   Retries after first send (default 2)\n"
           "  --help                        Show this message\n"
+          "Optional audio: set CIRCUITCHECK_AUDIO_FIFO to the local event FIFO.\n"
           "Ports: dashboard 35100 (localhost), controller 35101, board 2 35102, board 3 35103.\n",
           stream);
 }
@@ -54,7 +55,8 @@ int main(int argc, char **argv)
         .command_timeout_ms = 500,
         .measurement_timeout_ms = 15000,
         .cleanup_timeout_ms = 1000,
-        .max_retries = 2
+        .max_retries = 2,
+        .audio_fifo = getenv("CIRCUITCHECK_AUDIO_FIFO")
     };
     const char *invalid_name = NULL;
     const char *invalid_value = NULL;
