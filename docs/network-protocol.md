@@ -34,7 +34,7 @@ and `nonce` contain no commas. Board numbers are decimal `2` or `3`.
 | Reply to PING | `PONG,board_number,nonce` | Heartbeat response; echo nonce |
 | Board 1 → Board 3 | `PREPARE,test_id,test_type,fault` | Configure stimulus and fault |
 | Board 3 → Board 1 | `ACK,test_id,PREPARE` | Stimulus is configured |
-| Board 1 → Board 2 | `ARM,test_id,test_type` | Prepare measurement |
+| Board 1 → Board 2 | `ARM,test_id,test_type[,tolerance_pct[,first,second]]` | Prepare measurement with optional tolerance and component values |
 | Board 2 → Board 1 | `ACK,test_id,ARM` | Measurement is ready |
 | Board 1 → Board 3 | `START,test_id,test_type` | Begin stimulus |
 | Board 3 → Board 1 | `ACK,test_id,START` | Stimulus has started |
@@ -178,9 +178,17 @@ Requests are sent to `127.0.0.1:35100`:
 | Request | Meaning |
 | --- | --- |
 | `STATUS` | Current/latest state and connectivity |
-| `RUN,request_id,test_type,fault` | Start a test |
+| `RUN,request_id,test_type,fault[,tolerance_pct[,first,second]]` | Start a test |
 | `ABORT,test_id` | Cancel the matching active test |
 | `GET_RESULT,test_id` | Read a retained test record |
+
+For divider tests, `first,second` are the upper and lower resistors in ohms.
+For RC tests, they are series resistance in ohms and capacitance in nanofarads.
+Use integer values and send `0` for the tolerance to keep the station default
+when supplying components. Custom RC targets must be 0.1–2 s.
+The controller includes the selected `components` pair in its status and
+requires Board 2 to echo it in the measurement result. Board 3's messages
+and stimulus timings are unchanged.
 
 `request_id` and `test_id` are 1–79 characters containing only ASCII letters,
 digits, `_`, `-`, and `.`. A repeated RUN with an existing request ID returns

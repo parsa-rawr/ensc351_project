@@ -570,7 +570,9 @@ def voice_announcements():
                 expect("test_started", "system_error")
 
                 Fixture.finish(f.processes["board2"])
-                f.start_board(2, ("--result-status", "FAIL", "--duplicate-result"))
+                replacement = f.start_board(2, ("--result-status", "FAIL", "--duplicate-result"))
+                # The old station's heartbeat can keep it marked online during startup.
+                assert "Board 2 listening" in replacement.stdout.readline()
                 f.wait_online()
                 failed = f.run("voice-diagnostic-fail")
                 result = f.wait_state(failed["test_id"], "COMPLETED")

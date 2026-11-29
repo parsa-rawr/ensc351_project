@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "controller.h"
+#include "test_settings.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -53,7 +54,7 @@ typedef struct {
     char request_id[ID_CAP];
     char type[16];
     char fault[24];
-    unsigned tolerance_pct;
+    Test_settings settings;
     State state;
     char progress[32];
     char result[JSON_CAP];
@@ -325,23 +326,25 @@ static bool jsonValue(Json_parser *p)
 }
 
 static bool resultStatus(const char *json, size_t length, bool *passed,
-                         unsigned tolerance_pct, bool *tolerance_matches)
+                         Test_settings settings, bool *settings_match)
 {
     Json_parser p = { .p = json, .end = json + length };
     jsonSpace(&p);
     if (p.p >= p.end || *p.p++ != '{') return false;
     jsonSpace(&p);
     bool found = false;
-    bool found_tolerance = false;
-    *tolerance_matches = tolerance_pct == 0;
+    bool found_tolerance = false, found_components = false;
+    bool tolerance_matches = !settings.tolerance_pct, components_match = !settings.first;
     if (p.p < p.end && *p.p == '}') return false;
     for (;;) {
         const char *key_start, *key_end;
         if (!jsonString(&p, &key_start, &key_end)) return false;
         bool status_key = (size_t)(key_end - key_start) == 6
                        && memcmp(key_start, "status", 6) == 0;
-        bool tolerance_key = tolerance_pct && (size_t)(key_end - key_start) == 13
+        bool tolerance_key = settings.tolerance_pct && (size_t)(key_end - key_start) == 13
                           && memcmp(key_start, "tolerance_pct", 13) == 0;
+        bool components_key = settings.first && (size_t)(key_end - key_start) == 10
+                           && memcmp(key_start, "components", 10) == 0;
         jsonSpace(&p);
         if (p.p >= p.end || *p.p++ != ':') return false;
         jsonSpace(&p);
@@ -358,10 +361,17 @@ static bool resultStatus(const char *json, size_t length, bool *passed,
             if (!jsonValue(&p)) return false;
             if (tolerance_key) {
                 char expected[4];
-                int n = snprintf(expected, sizeof(expected), "%u", tolerance_pct);
-                *tolerance_matches = !found_tolerance && n > 0 && (size_t)n < sizeof(expected)
+                int n = snprintf(expected, sizeof(expected), "%u", settings.tolerance_pct);
+                tolerance_matches = !found_tolerance && n > 0 && (size_t)n < sizeof(expected)
                     && p.p - value_start == n && !memcmp(value_start, expected, (size_t)n);
                 found_tolerance = true;
+            }
+            if (components_key) {
+                char expected[32];
+                int n = snprintf(expected, sizeof(expected), "[%u,%u]", settings.first, settings.second);
+                components_match = !found_components && n > 0 && (size_t)n < sizeof(expected)
+                    && p.p - value_start == n && !memcmp(value_start, expected, (size_t)n);
+                found_components = true;
             }
         }
         jsonSpace(&p);
@@ -371,6 +381,7 @@ static bool resultStatus(const char *json, size_t length, bool *passed,
         jsonSpace(&p);
     }
     jsonSpace(&p);
+    *settings_match = tolerance_matches && components_match;
     return found && p.p == p.end;
 }
 
@@ -443,8 +454,11 @@ static void sendDashboard(Controller *c, const struct sockaddr_in *to,
     if (!appendf(json, sizeof(json), &used, ",\"test_type\":")) return;
     if (type) { if (!appendQuoted(json, sizeof(json), &used, type)) return; }
     else if (!appendf(json, sizeof(json), &used, "null")) return;
-    if (record && record->tolerance_pct &&
-        !appendf(json, sizeof(json), &used, ",\"tolerance_pct\":%u", record->tolerance_pct)) return;
+    if (record && record->settings.tolerance_pct &&
+        !appendf(json, sizeof(json), &used, ",\"tolerance_pct\":%u", record->settings.tolerance_pct)) return;
+    if (record && record->settings.first &&
+        !appendf(json, sizeof(json), &used, ",\"components\":[%u,%u]",
+                 record->settings.first, record->settings.second)) return;
     if (!appendf(json, sizeof(json), &used, ",\"test_progress\":")) return;
     if (!appendQuoted(json, sizeof(json), &used, progress)) return;
     if (!appendf(json, sizeof(json), &used, ",\"measurement_result\":")) return;
@@ -554,8 +568,11 @@ static bool sendCommand(Controller *c, Test_record *test, Wait_kind command, boo
         break;
     case WAIT_ARM:
         board = &c->boards[BOARD2];
-        if (test->tolerance_pct)
-            n = snprintf(message, sizeof(message), "ARM,%s,%s,%u", test->id, test->type, test->tolerance_pct);
+        if (test->settings.first)
+            n = snprintf(message, sizeof(message), "ARM,%s,%s,%u,%u,%u", test->id, test->type,
+                         test->settings.tolerance_pct, test->settings.first, test->settings.second);
+        else if (test->settings.tolerance_pct)
+            n = snprintf(message, sizeof(message), "ARM,%s,%s,%u", test->id, test->type, test->settings.tolerance_pct);
         else
             n = snprintf(message, sizeof(message), "ARM,%s,%s", test->id, test->type);
         break;
@@ -661,7 +678,7 @@ static bool sendResultAck(Controller *c, const char *id)
 }
 
 static void startTest(Controller *c, const char *request_id,
-                      const char *type, const char *fault, unsigned tolerance_pct,
+                      const char *type, const char *fault, Test_settings settings,
                       const struct sockaddr_in *dashboard_peer)
 {
     size_t request_id_length = strlen(request_id);
@@ -672,7 +689,8 @@ static void startTest(Controller *c, const char *request_id,
     }
     Test_record *same = findRequest(c, request_id);
     if (same) {
-        if (strcmp(same->type, type) || strcmp(same->fault, fault) || same->tolerance_pct != tolerance_pct) {
+        if (strcmp(same->type, type) || strcmp(same->fault, fault) ||
+            same->settings.tolerance_pct != settings.tolerance_pct || !sameComponents(same->settings, settings)) {
             sendDashboard(c, dashboard_peer, same, request_id, NULL, false,
                           "request_id was already used with different test settings");
             return;
@@ -714,7 +732,7 @@ static void startTest(Controller *c, const char *request_id,
     memcpy(test->request_id, request_id, request_id_length + 1);
     snprintf(test->type, sizeof(test->type), "%s", type);
     snprintf(test->fault, sizeof(test->fault), "%s", fault);
-    test->tolerance_pct = tolerance_pct;
+    test->settings = settings;
     test->state = PREPARING;
     snprintf(test->progress, sizeof(test->progress), "preparing_stimulus");
     c->current = (int)index;
@@ -752,17 +770,14 @@ static void handleDashboardPacket(Controller *c, char *packet,
         if (!comma2) { sendDashboardError(c, peer, "RUN requires request_id,test_type,fault"); return; }
         *comma2++ = '\0';
         char *selected = strchr(comma2, ',');
-        unsigned tolerance_pct = 0;
-        if (selected) {
-            *selected++ = '\0';
-            if (!strcmp(selected, "5")) tolerance_pct = 5;
-            else if (!strcmp(selected, "10")) tolerance_pct = 10;
-            else if (!strcmp(selected, "15")) tolerance_pct = 15;
-            else if (!strcmp(selected, "20")) tolerance_pct = 20;
-            else { sendDashboardError(c, peer, "invalid tolerance percentage"); return; }
+        if (selected) *selected++ = '\0';
+        Test_settings settings;
+        if (!parseTestSettings(comma1, selected, &settings)) {
+            sendDashboardError(c, peer, "invalid tolerance or component values");
+            return;
         }
         if (!validToken(request_id, ID_CAP)) { sendDashboardError(c, peer, "invalid request_id"); return; }
-        startTest(c, request_id, comma1, comma2, tolerance_pct, peer);
+        startTest(c, request_id, comma1, comma2, settings, peer);
         return;
     }
     if (!strncmp(packet, "ABORT,", 6)) {
@@ -916,18 +931,19 @@ static void handleBoardPacket(Controller *c, char *packet,
         if (source != &c->boards[BOARD2] || !validToken(id, ID_CAP)
             || strlen(comma) >= JSON_CAP) return;
         Test_record *known = findTest(c, id);
-        bool passed, tolerance_matches;
-        if (!resultStatus(comma, strlen(comma), &passed, known ? known->tolerance_pct : 0,
-                          &tolerance_matches)) return;
+        bool passed, settings_match;
+        if (!resultStatus(comma, strlen(comma), &passed, known ? known->settings : (Test_settings){0},
+                          &settings_match)) return;
         if (known && known->has_result) {
             (void)sendResultAck(c, id);
             return;
         }
         Test_record *test = currentTest(c);
         if (!test || strcmp(test->id, id) || !test->start_sent || test->state != RUNNING) return;
-        if (!tolerance_matches) {
+        if (!settings_match) {
             (void)sendResultAck(c, id);
-            failTest(c, "Board 2 did not confirm the requested tolerance");
+            failTest(c, test->settings.first ? "Board 2 did not confirm the requested measurement settings"
+                                           : "Board 2 did not confirm the requested tolerance");
             return;
         }
         memcpy(test->result, comma, strlen(comma) + 1);
