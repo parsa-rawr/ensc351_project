@@ -78,7 +78,7 @@ test('dashboard bridge, result history and reconnect on loopback', { timeout: 30
   udp.on('message', (raw, peer) => {
     const message = raw.toString();
     commands.push(message);
-    const [kind, id, type, fault, tolerance] = message.split(',');
+    const [kind, id, type, fault, tolerance, first, second] = message.split(',');
     if (message === 'STATUS') {
       if (malformedStatus) udp.send('{"state":"RUNNING"}', peer.port, peer.address);
       else if (allowStatus) sendStatus(peer);
@@ -92,7 +92,8 @@ test('dashboard bridge, result history and reconnect on loopback', { timeout: 30
       const testId = '754-aa.' + (++runCount);
       requests.set(id, testId);
       record = { current_test_id: testId, test_type: type, state: 'RUNNING', test_progress: 'measuring' };
-      if (tolerance !== undefined) record.tolerance_pct = Number(tolerance);
+      if (Number(tolerance)) record.tolerance_pct = Number(tolerance);
+      if (first !== undefined) record.components = [Number(first), Number(second)];
       if (fault === 'NO_SIGNAL') {
         record.state = 'COMPLETED';
         record.measurement_result = { status: 'FAIL', fault: 'NO_SIGNAL' };
@@ -141,6 +142,8 @@ test('dashboard bridge, result history and reconnect on loopback', { timeout: 30
   assert.equal((await request('/api/run', { type: 'RC', fault: 'WRONG_FREQ' })).status, 400);
 
   assert.equal((await request('/api/run', { type: 'PWM', fault: 'WRONG_FREQ', tolerance_pct: 12 })).status, 400);
+  assert.equal((await request('/api/run', { type: 'RC', fault: 'NONE', components: [50000, 1] })).status, 400);
+  assert.equal((await request('/api/run', { type: 'PWM', fault: 'NONE', components: [10000, 10000] })).status, 400);
   const started = await request('/api/run', { type: 'PWM', fault: 'WRONG_FREQ', tolerance_pct: 15 });
   assert.equal(started.status, 202);
   const { id } = await started.json();
@@ -179,38 +182,45 @@ test('dashboard bridge, result history and reconnect on loopback', { timeout: 30
   assert.equal((await state()).network_latency_ms.board2.last, 0.2);
   const csv = await (await request('/api/runs/' + id + '/csv')).text();
   assert.match(csv, /"11.9","20","0.21"/);
-  assert.match(csv, /"phase","tolerance_pct"\r\n/);
-  assert.match(csv, /,"15"\r\n/);
+  assert.match(csv, /"phase","tolerance_pct","divider_top_ohms","divider_bottom_ohms","rc_resistance_ohms","rc_capacitance_nf"/);
+  assert.match(csv, /,"15","","","",""\r\n/);
 
   const next = await (await request('/api/run', { type: 'RC', fault: 'NONE' })).json();
   await until(async () => (await state())?.active?.phase === 'Running');
   assert.equal((await request('/api/stop', { id: next.id })).status, 202);
   await until(async () => (await state())?.history[0]?.verdict === 'ABORTED');
 
-  const errorRun = await (await request('/api/run', { type: 'DIVIDER', fault: 'NONE' })).json();
+  const custom = { type: 'DIVIDER', fault: 'NONE', components: [10000, 20000] };
+  const errorRun = await (await request('/api/run', custom)).json();
+  assert(commands.some(command => command.endsWith(',DIVIDER,NONE,0,10000,20000')));
   record.state = 'FAILED';
   record.error_message = 'ABORT unconfirmed by Board 3';
   record.cleanup_acknowledgements = { board2: 'confirmed', board3: 'unconfirmed' };
-  record.measurement_result = { status: 'PASS', measured_v: 1.649, expected_v: 1.65 };
+  record.measurement_result = { status: 'PASS', measured_v: 2.199, expected_v: 2.2, components: custom.components };
   await until(async () => (await state())?.history[0]?.verdict === 'ERROR');
   const failed = await (await request('/api/runs/' + errorRun.id)).json();
   assert.equal(failed.measurement_status, 'PASS');
-  assert.equal(failed.metrics.voltage_v, 1.649);
+  assert.equal(failed.metrics.voltage_v, 2.199);
+  assert.equal(failed.metrics.expected_voltage_v, 2.2);
+  assert.deepEqual(failed.components, custom.components);
+  assert.match(await (await request('/api/runs/' + errorRun.id + '/csv')).text(), /,"10000","20000","",""\r\n/);
   assert.equal(failed.cleanup.board3, 'unconfirmed');
 
   assert.equal((await request('/api/run', { type: 'DIVIDER', fault: 'NO_SIGNAL' })).status, 202);
   await until(async () => (await state())?.history[0]?.fault_class === 'NO_SIGNAL');
 
   suppressRunReplies = true;
-  assert.equal((await request('/api/run', { type: 'RC', fault: 'NONE' })).status, 504);
-  assert.deepEqual((await state()).start_pending, { type: 'RC', fault: 'NONE' });
+  const rc = { type: 'RC', fault: 'NONE', components: [75000, 10000] };
+  assert.equal((await request('/api/run', rc)).status, 504);
+  assert.deepEqual((await state()).start_pending, rc);
   assert.equal((await request('/api/run', { type: 'PWM', fault: 'NONE' })).status, 409);
+  assert.equal((await request('/api/run', { ...rc, components: [50000, 10000] })).status, 409);
   suppressRunReplies = false;
-  const recovered = await (await request('/api/run', { type: 'RC', fault: 'NONE' })).json();
+  const recovered = await (await request('/api/run', rc)).json();
   assert.equal(recovered.id, record.current_test_id);
   assert.equal(runCount, 5);
   record.state = 'COMPLETED';
-  record.measurement_result = { status: 'PASS', test_type: 'PWM' };
+  record.measurement_result = { status: 'PASS', test_type: 'RC', components: [50000, 10000] };
   await until(async () => (await state())?.history[0]?.id === recovered.id);
   assert.equal((await state()).history[0].verdict, 'ERROR');
 

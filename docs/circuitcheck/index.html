@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#12223b">
   <title>CircuitCheck Pro</title>
   <link rel="stylesheet" href="/style.css">
+  <script defer src="/components.js"></script>
   <script defer src="/engineering.js"></script>
   <script defer src="/dashboard.js"></script>
 </head>
@@ -44,7 +45,7 @@
         <p id="test-description">Compare the measured divider voltage with the expected value.</p>
         <div class="controls">
           <label>Test type<select id="test"><option value="DIVIDER">Resistor divider</option><option value="RC">RC charge and discharge</option><option value="PWM">PWM verification</option></select></label>
-          <label>Inject fault<select id="fault"><option value="NONE">None</option><option value="WRONG_VALUE">Wrong component value</option></select></label>
+          <label>Inject fault<select id="fault"><option value="NONE">None</option><option value="NO_SIGNAL">No signal</option></select></label>
           <label><span id="tolerance-label">Tolerance</span>
             <select id="test-tolerance" aria-labelledby="tolerance-label" aria-describedby="tolerance-note">
               <option value="">Station default</option>
@@ -56,6 +57,19 @@
           </label>
         </div>
         <p id="tolerance-note">Percentages are relative to the expected measurement.</p>
+        <fieldset id="divider-components" class="component-fields">
+          <legend>Divider components (optional)</legend>
+          <label>Top resistor (kΩ)<input id="divider-top" type="text" inputmode="decimal" aria-describedby="component-hint component-error"></label>
+          <label>Bottom resistor (kΩ)<input id="divider-bottom" type="text" inputmode="decimal" aria-describedby="component-hint component-error"></label>
+        </fieldset>
+        <fieldset id="rc-components" class="component-fields" hidden>
+          <legend>RC components (optional)</legend>
+          <label>Series resistor (kΩ)<input id="rc-resistance" type="text" inputmode="decimal" aria-describedby="component-hint component-error"></label>
+          <label>Capacitor (µF)<input id="rc-capacitance" type="text" inputmode="decimal" aria-describedby="component-hint component-error"></label>
+        </fieldset>
+        <p id="component-hint">Leave both blank to use the station defaults.</p>
+        <p id="component-error" role="status"></p>
+        <p id="component-preview" hidden></p>
         <a href="#setup">Review wiring and expected values</a>
         <label class="verify"><input id="verified" type="checkbox" disabled> I checked the wiring and safe stimulus settings.</label>
         <div class="actions"><button id="start" disabled>Run test</button><button id="stop" class="secondary" disabled>Stop test</button></div>

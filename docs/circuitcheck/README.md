@@ -42,7 +42,7 @@ Each UDP request receives a JSON reply.
 | Request | Dashboard behavior |
 | --- | --- |
 | `STATUS` | Polls Board 1 for controller state and Board 2/3 connectivity. |
-| `RUN,<request_id>,<test_type>,<fault>[,<tolerance_pct>]` | Retries reuse the same request ID and settings. The controller's returned string test ID identifies the run. |
+| `RUN,<request_id>,<test_type>,<fault>[,<tolerance_pct>[,<first>,<second>]]` | Retries reuse the same request ID and settings. The controller's returned string test ID identifies the run. |
 | `GET_RESULT,<test_id>` | Polls the controller's retained record, including progress, measurements, and cleanup acknowledgements. |
 | `ABORT,<test_id>` | Requests stop. Polling continues until the controller reports the final state. |
 
@@ -60,6 +60,17 @@ percentage in `ARM,<test_id>,<test_type>[,<tolerance_pct>]`, and Board 2 applies
 it to the divider voltage, RC time constants, or PWM frequency and duty cycle.
 Existing acquisition, signal and RC voltage endpoint checks still apply. The
 run history and CSV retain the selected percentage.
+
+Enter both component values or leave both blank to use station defaults. The
+divider preview uses a nominal 3.3 V drive. Board 2 computes the final expected
+midpoint from its configured drive voltage and the entered resistor ratio.
+For RC, the expected charge and discharge time constant is R × C. Custom RC
+targets must be 0.1–2 s for the 3.5 s stimulus phases. The selected tolerance
+is applied to those computed targets. Run history, retest, and CSV retain the
+values. Custom settings use the test type's two component fields, in ohms for
+resistors and nanofarads for capacitance. Send tolerance `0` with custom
+components to use the station default. Deploy the compatible dashboard,
+controller and Board 2 service together.
 
 The bridge reads the
 [Board 2 result fields](https://github.com/parsa-rawr/ensc351_project/blob/person-2-measurement/docs/board2.md),
@@ -80,7 +91,7 @@ checkout and a Node binary at `/usr/bin/node`:
 
 ```bash
 sudo install -d /opt/circuitcheck-dashboard
-sudo install -m 644 docs/circuitcheck/{server.js,index.html,dashboard.js,engineering.js,style.css} /opt/circuitcheck-dashboard/
+sudo install -m 644 docs/circuitcheck/{server.js,index.html,dashboard.js,components.js,engineering.js,style.css} /opt/circuitcheck-dashboard/
 sudo install -m 644 docs/circuitcheck/circuitcheck-dashboard.service /etc/systemd/system/
 sudoedit /etc/circuitcheck-dashboard.env   # Set CONTROLLER_IP if needed.
 sudo systemctl daemon-reload
@@ -96,7 +107,7 @@ journalctl -u circuitcheck-dashboard -f
 From the dashboard checkout on your VM, copy the updated assets to the board:
 
 ```bash
-scp docs/circuitcheck/{server.js,index.html,dashboard.js,engineering.js,style.css} \
+scp docs/circuitcheck/{server.js,index.html,dashboard.js,components.js,engineering.js,style.css} \
   mosman@192.168.50.1:circuitcheck-dashboard/
 ```
 

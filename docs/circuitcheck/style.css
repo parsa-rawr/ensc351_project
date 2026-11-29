@@ -43,12 +43,18 @@ p { color: var(--muted); }
 .card h2 + p { margin-top: .55rem; }
 .controls { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; margin-top: 1.05rem; }
 label { display: grid; gap: .35rem; font-weight: 650; font-size: .9rem; }
-select, button { font: inherit; border-radius: .5rem; min-height: 2.55rem; }
-select { background: white; color: var(--ink); border: 1px solid #bdcce0; padding: .45rem .55rem; width: 100%; }
+select, button, .component-fields input { font: inherit; border-radius: .5rem; min-height: 2.55rem; }
+select, .component-fields input { background: white; color: var(--ink); border: 1px solid #bdcce0; padding: .45rem .55rem; width: 100%; }
+.component-fields { display: grid; gap: .75rem; margin: 1rem 0 .4rem; padding: .65rem; border: 1px solid var(--line); border-radius: .45rem; min-width: 0; }
+.component-fields legend { font-weight: 650; }
+.component-fields input { max-width: 13rem; }
+.component-fields input[aria-invalid="true"] { border-color: #a22b3f; }
+#component-error:not(:empty) { color: #a22b3f; }
+#component-preview { font-weight: 650; }
 button { padding: .45rem .9rem; background: var(--blue); color: white; border: 1px solid var(--blue); font-weight: 700; cursor: pointer; }
 button.secondary { background: white; color: #24468e; border-color: #bfcde5; }
 button:disabled { opacity: .48; cursor: default; }
-a:focus-visible, button:focus-visible, select:focus-visible { outline: 3px solid #467dec; outline-offset: 2px; }
+a:focus-visible, button:focus-visible, select:focus-visible, input:focus-visible { outline: 3px solid #467dec; outline-offset: 2px; }
 .actions { display: flex; gap: .55rem; margin-top: 1rem; flex-wrap: wrap; }
 #feedback:not(:empty) { margin-top: .7rem; }
 .outcome { font-size: 1.7rem; line-height: 1.2; margin: .55rem 0 .3rem; font-weight: 780; }

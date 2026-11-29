@@ -9,8 +9,8 @@ function showSetup() {
   el('setup-purpose').textContent = info.purpose;
   el('wiring-diagram').innerHTML = wiringDiagram(type);
   el('setup-details').replaceChildren(...[
-    ['Components', info.parts], ['Connections', info.wiring],
-    ['Expected values and tolerances', info.expected], ['Formula', info.formula],
+    ['Example components', info.parts], ['Connections', info.wiring],
+    ['Station defaults', info.expected], ['Formula', info.formula],
     ['Board 2 ADC wiring (repository pin map)', 'HAT 19/21/23/24 → MCP3208 DIN 11 / DOUT 12 / CLK 13 / CS 10. HAT pin 6 → ADC grounds 9 and 14. Nominal 3.3 V (HAT pin 1 or 17) → VDD 16 and VREF 15. Verify the physical assembly.'],
     ['Verify with the station owners', info.verify],
   ].map(([label, value]) => {
@@ -112,14 +112,18 @@ function showEngineering(run) {
   const cleanup = run?.cleanup;
   const period = run?.metrics?.frequency_hz > 0 ? format(1000 / run.metrics.frequency_hz) + ' ms period' : '';
   const source = run?.simulated === true ? 'Simulation' : run?.simulated === false ? 'Hardware' : '';
-  el('run-meta').textContent = [source, percent && `±${percent}% tolerance`, Number.isFinite(duration) && duration >= 0 && duration.toFixed(1) + ' s observed',
+  const parts = run?.components;
+  const componentSummary = parts && (run.type === 'DIVIDER'
+    ? `${format(parts[0] / 1000)} kΩ top · ${format(parts[1] / 1000)} kΩ bottom`
+    : `${format(parts[0] / 1000)} kΩ · ${format(parts[1] / 1000)} µF`);
+  el('run-meta').textContent = [source, componentSummary, percent && `±${percent}% tolerance`, Number.isFinite(duration) && duration >= 0 && duration.toFixed(1) + ' s observed',
     period, ...(cleanup ? [2, 3].map(n => 'Board ' + n + ' cleanup: ' + words(cleanup['board' + n])) : [])]
     .filter(Boolean).join(' · ');
 }
 
 const tests = {
-  DIVIDER: ['Resistor divider', 'Compare the measured divider voltage with the expected value.', ['NONE', 'WRONG_VALUE', 'NO_SIGNAL']],
-  RC: ['RC charge and discharge', 'Measure both time constants and review the voltage curve.', ['NONE', 'WRONG_VALUE', 'NO_SIGNAL']],
+  DIVIDER: ['Resistor divider', 'Compare the measured divider voltage with the expected value.', ['NONE', 'NO_SIGNAL']],
+  RC: ['RC charge and discharge', 'Measure both time constants and review the voltage curve.', ['NONE', 'NO_SIGNAL']],
   PWM: ['PWM verification', 'Measure frequency, duty cycle, and jitter at the measurement station.', ['NONE', 'WRONG_FREQ', 'NO_SIGNAL']],
 };
 const faults = { NONE: 'None', WRONG_VALUE: 'Wrong component value', WRONG_FREQ: 'Wrong frequency', NO_SIGNAL: 'No signal' };
@@ -143,11 +147,63 @@ let sending = false;
 let lastHistory = '';
 let frame = 0;
 
+function componentInputs(type = el('test').value) {
+  return (componentSettings.inputIds[type] || []).map(el);
+}
+
+function readComponents() {
+  const texts = componentInputs().map(input => input.value.trim());
+  return texts.some(Boolean) ? texts.map(text => componentSettings.fromInput(text)) : null;
+}
+
+function setComponents(type, values) {
+  componentInputs(type).forEach((input, i) => { input.value = values ? values[i] / 1000 : ''; });
+  showComponentPreview();
+}
+
+function showComponentPreview(report = false) {
+  const type = el('test').value;
+  const inputs = componentInputs(type);
+  const values = readComponents();
+  const problem = componentSettings.error(type, values);
+  const error = el('component-error');
+  if (report || error.textContent) {
+    error.textContent = problem;
+    const invalid = inputs.filter((input, i) => problem && (values?.[i] === null || values.every(Number.isInteger)));
+    for (const input of inputs) {
+      if (invalid.includes(input)) input.setAttribute('aria-invalid', 'true');
+      else input.removeAttribute('aria-invalid');
+    }
+  }
+  const preview = el('component-preview');
+  preview.hidden = !values || Boolean(problem);
+  if (!preview.hidden) {
+    const [first, second] = values;
+    const percent = Number(el('test-tolerance').value);
+    const divider = type === 'DIVIDER';
+    const expected = divider ? 3.3 * second / (first + second) : first * second / 1e9;
+    const limit = percent ? expected * percent / 100 : divider ? 0.1 : expected * .25;
+    const unit = divider ? 'V' : 's';
+    const range = `${format(expected - limit)}–${format(expected + limit)} ${unit}`;
+    preview.textContent = divider
+      ? `Expected midpoint at 3.3 V drive · ${format(expected)} V. Range ${range}.`
+      : `Expected charge and discharge τ · ${format(expected)} s. Range ${range}.`;
+  }
+  return problem;
+}
+
 function configure() {
-  const [, description, options] = tests[el('test').value];
+  const type = el('test').value;
+  const [, description, options] = tests[type];
   el('test-description').textContent = description;
   el('fault').replaceChildren(...options.map(fault => new Option(faults[fault], fault)));
   el('verified').checked = false;
+  el('divider-components').hidden = type !== 'DIVIDER';
+  el('rc-components').hidden = type !== 'RC';
+  el('component-hint').hidden = type === 'PWM';
+  el('component-error').textContent = '';
+  document.querySelectorAll('.component-fields input').forEach(input => input.removeAttribute('aria-invalid'));
+  showComponentPreview();
   showSetup();
   connectivity();
   showSystem();
@@ -174,6 +230,8 @@ function connectivity() {
   if (retry) {
     el('fault').value = retry.fault;
     el('test-tolerance').value = retry.tolerance_pct ?? '';
+    if (!componentSettings.same(retry.components, readComponents())) setComponents(retry.type, retry.components);
+    else showComponentPreview();
   }
   el('start').disabled = !ready || active || sending || (!retry && !el('verified').checked);
   el('start').textContent = retry ? 'Retry start' : 'Run test';
@@ -182,6 +240,7 @@ function connectivity() {
   el('stop').disabled = !active || current.active.phase === 'Stopping' || sending;
   el('stop').textContent = current.active?.phase === 'Stop unconfirmed' ? 'Retry stop' : 'Stop test';
   el('test').disabled = el('fault').disabled = el('test-tolerance').disabled = active || sending || Boolean(retry);
+  for (const input of componentInputs()) input.disabled = active || sending || Boolean(retry);
 }
 
 function runView() {
@@ -370,15 +429,34 @@ el('retest').addEventListener('click', () => {
   configure();
   if (tests[run.type][2].includes(run.fault)) el('fault').value = run.fault;
   el('test-tolerance').value = run.tolerance_pct ?? '';
+  setComponents(run.type, run.components);
   el('setup').scrollIntoView();
   el('setup-heading').setAttribute('tabindex', '-1');
   el('setup-heading').focus({ preventScroll: true });
 });
 el('test').addEventListener('change', configure);
-el('start').addEventListener('click', () => post('/api/run', {
-  type: el('test').value, fault: el('fault').value,
-  tolerance_pct: Number(el('test-tolerance').value) || null,
-}));
+el('test-tolerance').addEventListener('change', () => showComponentPreview());
+for (const input of document.querySelectorAll('.component-fields input')) {
+  input.addEventListener('input', () => {
+    showComponentPreview();
+    el('verified').checked = false;
+    connectivity();
+  });
+  input.addEventListener('blur', () => {
+    if (input.value.trim() && componentSettings.fromInput(input.value) === null) showComponentPreview(true);
+  });
+}
+el('start').addEventListener('click', () => {
+  if (showComponentPreview(true)) {
+    componentInputs().find(input => input.hasAttribute('aria-invalid'))?.focus();
+    return;
+  }
+  post('/api/run', {
+    type: el('test').value, fault: el('fault').value,
+    tolerance_pct: Number(el('test-tolerance').value) || null,
+    components: readComponents(),
+  });
+});
 el('stop').addEventListener('click', () => post('/api/stop', { id: current.active?.id }));
 el('show-current').addEventListener('click', () => { selected = null; showResult(); });
 window.addEventListener('resize', drawGraph);
