@@ -15,10 +15,13 @@ if(ENABLE_ASAN)
 endif()
 add_subdirectory(hal)
 add_subdirectory(app)
+add_subdirectory(board3)
 include(CTest)
 if(BUILD_TESTING)
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
     add_test(NAME diagnostic_scenarios
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/smoke.py"
                 "$<TARGET_FILE:board_diagnostics>")
+    add_test(NAME board3_station
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/board3/check_station.py")
 endif()
