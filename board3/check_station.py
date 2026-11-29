@@ -47,6 +47,61 @@ class StationChecks(unittest.TestCase):
         self.assertIn("PWM at 10 Hz", self.output.getvalue())
         self.assertIn("safe idle, outputs released (local stimulus timeout)", self.output.getvalue())
 
+    def test_physical_pwm_edges_duplicates_and_abort(self):
+        pwm, selector = Mock(), Mock()
+        self.station = Station(8, pwm_hardware=pwm, fault_selector=selector)
+        self.assertEqual(self.command("PREPARE,p,PWM,NONE"), "ACK,p,PREPARE")
+        self.assertEqual(pwm.mock_calls, [call.acquire()])
+        self.assertEqual(self.command("START,p,PWM", 1), "ACK,p,START")
+        self.assertEqual(self.command("START,p,PWM", 1.01), "ACK,p,START")
+        self.assertAlmostEqual(self.station.update(1.026), 1.05)
+        self.assertAlmostEqual(self.station.update(1.051), 1.075)
+        self.assertEqual(self.command("PING,live", 1.06), "PONG,3,live")
+        self.command("ABORT,p", 1.07)
+        self.command("ABORT,p", 1.08)
+        self.assertEqual(pwm.mock_calls, [
+            call.acquire(), call.drive(True), call.drive(False), call.drive(True), call.release(),
+        ])
+        selector.acquire.assert_not_called()
+        selector.release.assert_not_called()
+
+    def test_physical_pwm_wrong_frequency_and_late_wakeup(self):
+        pwm = Mock()
+        self.station = Station(8, pwm_hardware=pwm)
+        self.command("PREPARE,p,PWM,WRONG_FREQ")
+        self.command("START,p,PWM", 1)
+        self.assertAlmostEqual(self.station.update(1.026), 1.05)
+        self.assertAlmostEqual(self.station.update(1.051), 1.1)
+        self.assertAlmostEqual(self.station.update(1.221), 1.25)
+        self.assertEqual(pwm.mock_calls, [call.acquire(), call.drive(True), call.drive(False), call.drive(True)])
+        self.station.update(9)
+        pwm.release.assert_called_once()
+
+    def test_physical_pwm_no_signal_and_prepared_expiry(self):
+        pwm = Mock()
+        self.station = Station(8, pwm_hardware=pwm)
+        self.command("PREPARE,quiet,PWM,NO_SIGNAL")
+        self.command("START,quiet,PWM", 1)
+        self.assertEqual(self.station.update(2), 9)
+        pwm.drive.assert_not_called()
+        self.station.update(9)
+        pwm.release.assert_called_once()
+        self.command("PREPARE,unused,PWM,NONE", 10)
+        self.station.update(18)
+        self.assertEqual(pwm.release.call_count, 2)
+
+    def test_physical_pwm_cleanup_failure_blocks_next_test(self):
+        pwm = Mock()
+        self.station = Station(8, pwm_hardware=pwm)
+        self.command("PREPARE,p,PWM,NONE")
+        self.command("START,p,PWM", 1)
+        pwm.release.side_effect = OSError("release failed")
+        with self.assertRaises(OSError):
+            self.command("ABORT,p", 2)
+        self.assertEqual(self.command("ABORT,p", 3), "ERROR,p,cleanup_unconfirmed")
+        self.assertEqual(self.command("PREPARE,next,PWM,NONE", 4),
+                         "ERROR,next,previous_cleanup_unconfirmed")
+
     def test_divider_no_signal_and_idempotent_abort(self):
         self.assertEqual(self.command("PREPARE,div-1,DIVIDER,NO_SIGNAL"), "ACK,div-1,PREPARE")
         self.assertEqual(self.command("START,div-1,DIVIDER"), "ACK,div-1,START")

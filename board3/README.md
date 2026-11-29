@@ -132,6 +132,55 @@ goes away.
 Choose **Divider → No signal** to hold the output LOW with the same wiring.
 For **Wrong component value**, install the [shared resistor selector](resistor-faults.md).
 
+### Website-controlled optical PWM
+
+The PWM LED output is assigned to **GPIO25, physical HAT pin 22**, using
+Linux-timed GPIO switching through the existing library. With power off, wire
+GPIO25 through a 1 kΩ current-limiting resistor to the LED anode, and connect
+the cathode to Board 3 ground. Aim the LED at the existing light sensor.
+Connect the sensor's analog output to Board 2 MCP3208 **CH1 (chip pin 2)**.
+Keep the sensor supply and signal within the ADC's 3.3 V reference.
+Keep this output separate from GPIO22 (RC), GPIO24 (divider), and GPIO23
+(resistor selector). Verify the physical assembly before starting.
+
+PREPARE acquires the line LOW. START generates 20 Hz at 50% duty for NONE,
+10 Hz at 50% duty for WRONG_FREQ, and LOW throughout NO_SIGNAL. Duplicate
+START preserves the original phase. ABORT, station exit, and the local
+watchdog release the output LOW through the existing HAL. Heartbeats and
+commands continue between edges. Absolute monotonic edge deadlines avoid
+accumulating timing drift. Late wakeups skip missed edges.
+
+This is software PWM. Measure frequency, duty, jitter, and optical levels on
+the physical boards before claiming a passing hardware result. Board 2's
+default threshold is 1.65 V. Adjust its measurement threshold or polarity
+to match the actual light sensor.
+
+From the repo root on Board 3, while the dashboard is idle, install the new
+station script and service. Keep the existing RC/divider environment settings
+and library. Add this entry to `/etc/circuitcheck-board3.env`:
+
+```ini
+BOARD3_PWM_OPTIONS="--pwm-drive-line GPIO25"
+```
+
+```sh
+sudo cp -a /opt/circuitcheck-board3/station.py /opt/circuitcheck-board3/station.py.before-pwm
+sudo cp -a /etc/systemd/system/circuitcheck-board3.service /etc/systemd/system/circuitcheck-board3.service.before-pwm
+sudo install -m 644 board3/station.py /opt/circuitcheck-board3/
+sudo install -m 644 deploy/systemd/circuitcheck-board3.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl restart circuitcheck-board3
+systemctl is-active circuitcheck-board3
+sudo journalctl -u circuitcheck-board3 -n 20 --no-pager
+```
+
+Check PWM → None, Wrong frequency, and No signal from the dashboard.
+Confirm Board 2 reports approximately 20 Hz/50%, 10 Hz/50%, and NO_SIGNAL,
+respectively, then verify the output is LOW after Stop and after completion.
+The host protocol tests cover GPIO calls, edge scheduling, duplicate START,
+fault modes, cleanup failure, and watchdog behavior. Physical verification
+remains pending.
+
 ### Local bench check or local ADC
 
 For one local waveform with Board 2 or a meter monitoring the capacitor,

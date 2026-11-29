@@ -40,14 +40,15 @@ class Test:
     baseline_mv: int | None = None
     probe_nonce: str | None = None
     probe_sent_at: float = -math.inf
+    pwm_high: bool = False
 
 
 class Station:
     def __init__(self, max_stimulus_seconds, hardware=None, baseline_limit=None,
                  rc_phase_seconds=RC_PHASE_SECONDS, remote_baseline=None, relay_baseline=False,
-                 divider_hardware=None, fault_selector=None):
+                 divider_hardware=None, fault_selector=None, pwm_hardware=None):
         self.max_stimulus_seconds = max_stimulus_seconds
-        self.hardware_by_test = {"RC": hardware, "DIVIDER": divider_hardware}
+        self.hardware_by_test = {"RC": hardware, "DIVIDER": divider_hardware, "PWM": pwm_hardware}
         self.physical = any(device is not None for device in self.hardware_by_test.values())
         self.fault_selector = fault_selector
         self.baseline_limit = baseline_limit
@@ -82,7 +83,7 @@ class Station:
                 try:
                     test.hardware.release()
                 finally:
-                    if self.fault_selector is not None:
+                    if self.fault_selector is not None and test.test_type != "PWM":
                         self.fault_selector.release()
             except OSError:
                 self.failed_cleanup.add(test_id)
@@ -108,6 +109,17 @@ class Station:
         if now >= expiry:
             self.stop("local stimulus timeout")
             return None
+        if test.test_type == "PWM" and test.hardware is not None and test.fault != "NO_SIGNAL":
+            frequency = 10 if test.fault == "WRONG_FREQ" else 20
+            half_period = 0.5 / frequency
+            # Derive the level from elapsed time so delayed wakeups skip missed edges.
+            # START emits the first HIGH. Returning an absolute deadline avoids drift.
+            edge = int((now - test.started_at) / half_period)
+            high = edge % 2 == 0
+            if high != test.pwm_high:
+                test.hardware.drive(high)
+                test.pwm_high = high
+            return min(test.started_at + (edge + 1) * half_period, expiry)
         if test.test_type != "RC" or test.fault == "NO_SIGNAL":
             return expiry
 
@@ -147,7 +159,7 @@ class Station:
             if hardware is not None:
                 self.active.prepare_deadline = now + self.max_stimulus_seconds
                 hardware.acquire()
-                if self.fault_selector is not None:
+                if self.fault_selector is not None and test_type != "PWM":
                     self.fault_selector.acquire()
                     wrong_value = fault == "WRONG_VALUE"
                     if wrong_value:
@@ -159,7 +171,7 @@ class Station:
                     self.report_rc(self.active, "baseline")
                 else:
                     self.active.phase = "ready"
-                    self.log(f"{test_id}: divider ready, output LOW")
+                    self.log(f"{test_id}: {test_type.lower()} ready, output LOW")
             elif test_type == "RC":
                 self.log(f"{test_id}: RC preconditioned, baseline 0.00 V")
             if not self.physical:
@@ -245,6 +257,9 @@ class Station:
                     self.log(f"{test_id}: RC charging through {resistance} ohms")
             elif test_type == "PWM":
                 frequency = 10 if test.fault == "WRONG_FREQ" else 20
+                if test.hardware is not None:
+                    test.hardware.drive(True)
+                    test.pwm_high = True
                 self.log(f"{test_id}: PWM at {frequency} Hz")
             elif test.hardware is not None:
                 test.hardware.drive(True)
@@ -378,6 +393,7 @@ def main():
     parser.add_argument("--rc-library", help="built libboard3_rc_io.so for physical stimulus")
     parser.add_argument("--drive-line", help="confirmed GPIO line name for the RC resistor input")
     parser.add_argument("--divider-drive-line", help="confirmed GPIO line name for the top of the divider")
+    parser.add_argument("--pwm-drive-line", help="GPIO output for optical PWM (assigned GPIO25, physical pin 22)")
     parser.add_argument("--fault-select-line", help="GPIO for the resistor switch (LOW nominal, HIGH fault)")
     parser.add_argument("--adc-spi", help="local MCP3208 SPI device")
     parser.add_argument("--adc-channel", type=int, choices=range(8))
@@ -391,7 +407,7 @@ def main():
         parser.error("--max-stimulus-seconds must be finite and positive")
     if not math.isfinite(args.rc_phase_seconds) or args.rc_phase_seconds <= 0:
         parser.error("--rc-phase-seconds must be finite and positive")
-    hardware = divider_hardware = fault_selector = None
+    hardware = divider_hardware = fault_selector = pwm_hardware = None
     local_adc = (args.adc_spi, args.adc_channel)
     baseline_settings = (*local_adc, args.baseline_limit_volts, args.board2_baseline_ip)
     remote_baseline_selected = args.controller_baseline or args.board2_baseline_ip is not None
@@ -399,12 +415,15 @@ def main():
         parser.error("--bench-rc requires --rc-library and --drive-line")
     if args.divider_drive_line and (args.bench_rc or args.divider_drive_line == args.drive_line):
         parser.error("use a separate divider line from RC and run --bench-rc separately")
+    if args.pwm_drive_line and (args.bench_rc or args.pwm_drive_line in
+                               (args.drive_line, args.divider_drive_line, args.fault_select_line)):
+        parser.error("PWM requires a separate GPIO from RC, divider, and the resistor selector")
     if args.fault_select_line and (args.bench_rc or not args.rc_library
                                   or args.fault_select_line in (args.drive_line, args.divider_drive_line)):
         parser.error("--fault-select-line requires physical station mode and a separate GPIO")
-    if args.rc_library and not (args.drive_line or args.divider_drive_line):
-        parser.error("physical stimulus requires --drive-line or --divider-drive-line")
-    if (args.drive_line or args.divider_drive_line) and not args.rc_library:
+    if args.rc_library and not (args.drive_line or args.divider_drive_line or args.pwm_drive_line):
+        parser.error("physical stimulus requires an RC, divider, or PWM drive line")
+    if (args.drive_line or args.divider_drive_line or args.pwm_drive_line) and not args.rc_library:
         parser.error("GPIO drive settings require --rc-library")
     if args.rc_library and args.max_stimulus_seconds > 8:
         parser.error("physical stimulus requires a watchdog limit of at most 8 seconds")
@@ -435,6 +454,8 @@ def main():
             divider_hardware = RcHardware(args.rc_library, args.divider_drive_line, None, 0, 3.3)
         if args.fault_select_line:
             fault_selector = RcHardware(args.rc_library, args.fault_select_line, None, 0, 3.3)
+        if args.pwm_drive_line:
+            pwm_hardware = RcHardware(args.rc_library, args.pwm_drive_line, None, 0, 3.3)
     except OSError as exc:
         parser.error(str(exc))
     if args.bench_rc:
@@ -446,7 +467,7 @@ def main():
         station = Station(
             args.max_stimulus_seconds, hardware, args.baseline_limit_volts,
             args.rc_phase_seconds, remote_baseline, relay_baseline=args.controller_baseline,
-            divider_hardware=divider_hardware, fault_selector=fault_selector,
+            divider_hardware=divider_hardware, fault_selector=fault_selector, pwm_hardware=pwm_hardware,
         )
         serve(str(args.board1_ip), str(args.bind_ip), args.max_stimulus_seconds, station)
 
