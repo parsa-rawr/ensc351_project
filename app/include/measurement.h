@@ -20,6 +20,7 @@ typedef struct {
 
 typedef struct {
     Measurement_kind kind;
+    unsigned tolerance_pct;
     double start, previous_time, previous_v;
     double first_signal, peak, charge_10, charge_60, discharge_85, discharge_35;
     double fall_started, last_edge;

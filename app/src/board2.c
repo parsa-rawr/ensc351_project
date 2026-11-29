@@ -29,6 +29,7 @@ typedef struct {
     struct sockaddr_in owner;
     char id[MAX_TOKEN + 1];
     Measurement_kind kind;
+    unsigned tolerance_pct;
     Test_state state;
     char *result;
     const char *error;
@@ -293,6 +294,7 @@ static void arm(Station *s, const Options *o, Test_record *test, Measurement_kin
     }
     double now = monotonic();
     Measurement_begin(&s->measurement, kind, now);
+    s->measurement.tolerance_pct = test->tolerance_pct;
     s->sim_high = false;
     s->sim_time = 0;
     s->sample_at = now + Measurement_interval(kind);
@@ -304,13 +306,16 @@ static void arm(Station *s, const Options *o, Test_record *test, Measurement_kin
 }
 
 static void handleArm(Station *s, const Options *o, Test_record *test,
-                      const struct sockaddr_in *peer, const char *id, Measurement_kind kind)
+                      const struct sockaddr_in *peer, const char *id, Measurement_kind kind,
+                      unsigned tolerance_pct)
 {
     if (test) {
         if (test->state == ABORTED) {
             reply(s->socket_fd, peer, "ERROR", id, "ABORTED");
         } else if (test->kind != kind) {
             reply(s->socket_fd, peer, "ERROR", id, "TEST_TYPE_MISMATCH");
+        } else if (test->tolerance_pct != tolerance_pct) {
+            reply(s->socket_fd, peer, "ERROR", id, "TOLERANCE_MISMATCH");
         } else if (test->state == FAILED) {
             reply(s->socket_fd, peer, "ERROR", id, test->error);
         } else {
@@ -321,7 +326,10 @@ static void handleArm(Station *s, const Options *o, Test_record *test,
         reply(s->socket_fd, peer, "ERROR", id, "BUSY");
     } else {
         test = newTest(s, id, peer);
-        if (test) arm(s, o, test, kind);
+        if (test) {
+            test->tolerance_pct = tolerance_pct;
+            arm(s, o, test, kind);
+        }
     }
 }
 
@@ -373,10 +381,25 @@ static void handlePacket(Station *s, const Options *o, char *packet,
         reply(s->socket_fd, peer, "ACK", id, "ABORT");
         return;
     }
-    Measurement_kind kind;
-    if (!strcmp(packet, "ARM") && value && Measurement_kindFromName(value, &kind)) {
-        handleArm(s, o, test, peer, id, kind);
-        return;
+    if (!strcmp(packet, "ARM") && value) {
+        char *selected = strchr(value, ',');
+        unsigned tolerance_pct = 0;
+        if (selected) {
+            *selected++ = '\0';
+            if (!strcmp(selected, "5")) tolerance_pct = 5;
+            else if (!strcmp(selected, "10")) tolerance_pct = 10;
+            else if (!strcmp(selected, "15")) tolerance_pct = 15;
+            else if (!strcmp(selected, "20")) tolerance_pct = 20;
+            else {
+                reply(s->socket_fd, peer, "ERROR", id, "BAD_COMMAND");
+                return;
+            }
+        }
+        Measurement_kind kind;
+        if (Measurement_kindFromName(value, &kind)) {
+            handleArm(s, o, test, peer, id, kind, tolerance_pct);
+            return;
+        }
     }
     reply(s->socket_fd, peer, "ERROR", id, "BAD_COMMAND");
 }

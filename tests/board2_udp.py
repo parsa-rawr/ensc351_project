@@ -74,6 +74,18 @@ def expect_silence(client, seconds=0.7):
     raise AssertionError(f"Unexpected datagram {unexpected!r}")
 
 
+with station("normal", "--divider-v", "1.47") as client:
+    arm(client, "tight", "DIVIDER,10")
+    send(client, "ARM,tight,DIVIDER,15")
+    expect(client, "ERROR,tight,TOLERANCE_MISMATCH")
+    _, tight = decode_result(client, "tight", "DIVIDER", "WRONG_VALUE")
+    send(client, "ACK,tight,RESULT")
+    arm(client, "loose", "DIVIDER,15")
+    _, loose = decode_result(client, "loose", "DIVIDER", "NONE")
+    assert tight["tolerance_pct"] == 10 and loose["tolerance_pct"] == 15
+    assert tight["measured_v"] == loose["measured_v"]
+    send(client, "ACK,loose,RESULT")
+
 with station("normal") as client, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as stranger:
     stranger.settimeout(1)
     send(client, "PING,discovery-42")

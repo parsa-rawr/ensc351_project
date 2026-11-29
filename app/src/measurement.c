@@ -202,8 +202,8 @@ static const char *dividerFields(const Measurement *m, const Measurement_expecta
              "\"measured_v\":%.6f,\"expected_v\":%.6f,\"min_v\":%.6f,\"max_v\":%.6f",
              mean, e->divider_v, minimum, maximum);
     if (isnan(m->first_signal)) return "NO_SIGNAL";
-    if (minimum < e->divider_v - endpoint_tolerance ||
-        maximum > e->divider_v + endpoint_tolerance) return "WRONG_VALUE";
+    double tolerance = m->tolerance_pct ? e->divider_v * m->tolerance_pct / 100.0 : endpoint_tolerance;
+    if (minimum < e->divider_v - tolerance || maximum > e->divider_v + tolerance) return "WRONG_VALUE";
     return "NONE";
 }
 
@@ -220,7 +220,7 @@ static const char *rcFields(const Measurement *m, const Measurement_expectations
              jsonNumber(charge, charge_buffer), jsonNumber(discharge, discharge_buffer),
              e->rc_tau_s, m->peak, m->previous_v);
     if (isnan(m->first_signal)) return "NO_SIGNAL";
-    double tolerance = e->rc_tau_s * 0.25;
+    double tolerance = e->rc_tau_s * (m->tolerance_pct ? m->tolerance_pct / 100.0 : 0.25);
     if (!isfinite(charge) || !isfinite(discharge) ||
         fabs(charge - e->rc_tau_s) > tolerance || fabs(discharge - e->rc_tau_s) > tolerance ||
         fabs(m->peak - e->supply_v) > endpoint_tolerance ||
@@ -235,13 +235,15 @@ static const char *pwmFields(const Measurement *m, const Measurement_expectation
     double duty = m->pwm_cycle_seconds > 0 ? 100 * m->pwm_active_seconds / m->pwm_cycle_seconds : NAN;
     const char *fault = "NONE";
     const char *message = "";
+    double frequency_tolerance = m->tolerance_pct ? m->tolerance_pct / 100.0 : 0.10;
+    double duty_tolerance = m->tolerance_pct ? e->pwm_duty_pct * m->tolerance_pct / 100.0 : pwm_duty_tolerance_pct;
     if (!isfinite(frequency)) {
         fault = "NO_SIGNAL";
     } else if (m->period_ms.count < 2 ||
-               m->period_ms.minimum < 1000 / (1.10 * e->pwm_hz) ||
-               m->period_ms.maximum > 1000 / (0.90 * e->pwm_hz)) {
+               m->period_ms.minimum < 1000 / ((1 + frequency_tolerance) * e->pwm_hz) ||
+               m->period_ms.maximum > 1000 / ((1 - frequency_tolerance) * e->pwm_hz)) {
         fault = "WRONG_FREQ";
-    } else if (!isfinite(duty) || fabs(duty - e->pwm_duty_pct) > pwm_duty_tolerance_pct) {
+    } else if (!isfinite(duty) || fabs(duty - e->pwm_duty_pct) > duty_tolerance) {
         fault = "WRONG_VALUE";
         message = ",\"message\":\"PWM duty cycle outside tolerance\"";
     }
@@ -297,6 +299,11 @@ bool Measurement_json(const Measurement *m, const Measurement_expectations *e,
         interval->maximum - interval->minimum, interval->count);
     if (length < 0 || (size_t)length >= size) return false;
     size_t used = (size_t)length;
+    if (m->tolerance_pct) {
+        length = snprintf(json + used, size - used, ",\"tolerance_pct\":%u", m->tolerance_pct);
+        if (length < 0 || (size_t)length >= size - used) return false;
+        used += (size_t)length;
+    }
     if (m->kind == MEASURE_RC && !appendRcTrace(m, json, size, &used)) return false;
     if (size - used < 2) return false;
     json[used++] = '}';
