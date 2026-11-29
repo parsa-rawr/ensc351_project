@@ -24,6 +24,7 @@ const metricKeys = [
   'expected_duty_cycle_pct', 'sample_interval_min_ms', 'sample_interval_mean_ms',
   'sample_interval_max_ms', 'sample_interval_count',
 ];
+const tolerances = new Set([5, 10, 15, 20]);
 const statusTimeout = 3500;
 const maxSamples = 1800;
 const maxHistory = 100;
@@ -110,9 +111,9 @@ async function request(message, attempts = 1) {
   }
 }
 
-function newRun(id, type, fault = null) {
+function newRun(id, type, fault = null, tolerance_pct = null) {
   return {
-    id, type, fault, started_at: new Date().toISOString(),
+    id, type, fault, tolerance_pct, started_at: new Date().toISOString(),
     phase: 'Requesting test', message: '', metrics: {}, samples: [],
   };
 }
@@ -183,7 +184,12 @@ function applyRecord(status) {
     return;
   }
 
-  const measurementStatus = ['PASS', 'FAIL'].includes(measurement?.status) ? measurement.status : null;
+  const toleranceConfirmed = active.tolerance_pct == null || measurement?.tolerance_pct === active.tolerance_pct;
+  const measurementStatus = toleranceConfirmed && ['PASS', 'FAIL'].includes(measurement?.status)
+    ? measurement.status : null;
+  if (status.state === 'COMPLETED' && !toleranceConfirmed) {
+    active.message = 'Board 2 did not confirm the requested tolerance.';
+  }
   const verdict = status.state === 'COMPLETED' ? measurementStatus || 'ERROR'
     : status.state === 'ABORTED' ? 'ABORTED' : 'ERROR';
   const detected = measurement?.fault_class || measurement?.fault || measurement?.failure_reason;
@@ -208,7 +214,7 @@ async function poll() {
     if (pendingRun) return;
     if (!active && idPattern.test(status.current_test_id || '') && types.has(status.test_type) &&
         !history.some(run => String(run.id) === status.current_test_id)) {
-      active = newRun(status.current_test_id, status.test_type);
+      active = newRun(status.current_test_id, status.test_type, null, status.tolerance_pct);
     }
     if (!active || (previousRun && previousRun !== active)) return;
     const run = active;
@@ -234,7 +240,10 @@ function state() {
     controller_state: online ? lastController.state : null,
     progress: online ? lastController.test_progress : null,
     network_latency_ms: online ? lastController.network_latency_ms ?? null : null,
-    start_pending: pendingRun ? { type: pendingRun.type, fault: pendingRun.fault } : null,
+    start_pending: pendingRun ? {
+      type: pendingRun.type, fault: pendingRun.fault,
+      ...(pendingRun.tolerance_pct === null ? {} : { tolerance_pct: pendingRun.tolerance_pct }),
+    } : null,
     active,
     latest: active ? null : history[0] || null,
     history: history.map(({ samples, measurement_result, ...summary }) => summary),
@@ -265,7 +274,7 @@ function download(res, id) {
   };
   const rows = [[
     'run_id', 'test_type', 'requested_fault', 'detected_fault', 'verdict',
-    'started_at', 'completed_at', 'observed_duration_s', 'simulated', 'measurement_status', 'board2_cleanup', 'board3_cleanup', ...metricKeys, 'time_s', 'sample_volts', 'phase',
+    'started_at', 'completed_at', 'observed_duration_s', 'simulated', 'measurement_status', 'board2_cleanup', 'board3_cleanup', ...metricKeys, 'time_s', 'sample_volts', 'phase', 'tolerance_pct',
   ]];
   for (const point of run.samples.length ? run.samples : [{}]) {
     rows.push([
@@ -273,7 +282,7 @@ function download(res, id) {
       (Number.isFinite(Date.parse(run.started_at)) && Number.isFinite(Date.parse(run.completed_at))) ?
         Math.max(0, (Date.parse(run.completed_at) - Date.parse(run.started_at)) / 1000) : null,
       run.simulated, run.measurement_status, run.cleanup?.board2, run.cleanup?.board3,
-      ...metricKeys.map(key => run.metrics[key]), point.t_s, point.v, point.phase,
+      ...metricKeys.map(key => run.metrics[key]), point.t_s, point.v, point.phase, run.tolerance_pct,
     ]);
   }
   res.writeHead(200, {
@@ -337,26 +346,33 @@ const server = http.createServer(async (req, res) => {
     if (!types.get(value.type)?.includes(value.fault)) {
       return reply(res, 400, { error: 'Choose a supported test and fault combination' });
     }
+    const tolerance = value.tolerance_pct ?? null;
+    if (tolerance !== null && !tolerances.has(tolerance)) {
+      return reply(res, 400, { error: 'Choose a tolerance of 5%, 10%, 15%, or 20%' });
+    }
     const connection = state();
     if (!connection.online || !connection.measurement || !connection.signal) {
       return reply(res, 503, { error: 'Wait until all three boards are online' });
     }
-    if (pendingRun && (pendingRun.type !== value.type || pendingRun.fault !== value.fault)) {
+    if (pendingRun && (pendingRun.type !== value.type || pendingRun.fault !== value.fault ||
+        pendingRun.tolerance_pct !== tolerance)) {
       return reply(res, 409, { error: 'Retry the previous test with the same settings to resolve its start' });
     }
-    pendingRun ??= { id: randomUUID(), type: value.type, fault: value.fault };
+    pendingRun ??= { id: randomUUID(), type: value.type, fault: value.fault, tolerance_pct: tolerance };
     commandInFlight = true;
     commandRevision++;
     try {
       const start = pendingRun;
-      const status = await request(['RUN', start.id, start.type, start.fault].join(','), 3);
+      const fields = ['RUN', start.id, start.type, start.fault];
+      if (start.tolerance_pct !== null) fields.push(start.tolerance_pct);
+      const status = await request(fields.join(','), 3);
       if (status.request_id !== start.id || !idPattern.test(status.test_id || '') ||
           status.current_test_id !== status.test_id || status.test_type !== start.type) {
         pendingRun = null;
         return reply(res, 409, { error: status.error_message || 'Controller rejected the start' });
       }
       pendingRun = null;
-      active = newRun(status.test_id, start.type, start.fault);
+      active = newRun(status.test_id, start.type, start.fault, start.tolerance_pct);
       applyRecord(status);
       return reply(res, 202, { id: status.test_id });
     } catch {

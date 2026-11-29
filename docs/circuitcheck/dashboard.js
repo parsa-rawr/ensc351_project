@@ -66,21 +66,35 @@ function showSystem() {
 
 function showEngineering(run) {
   const rows = run ? comparisonRows(run) : [];
+  const percent = run?.tolerance_pct;
+  const comparisons = rows.map(([name, measured, expected, stationLimit, unit]) => {
+    const limit = percent ? Math.abs(expected) * percent / 100 : stationLimit;
+    const low = expected - limit;
+    const high = expected + limit;
+    const within = Math.abs(measured - expected) <= limit + 1e-9;
+    return { name, measured, expected, unit, low, high, within };
+  });
+  const withinCount = comparisons.filter(row => row.within).length;
+  const summary = comparisons.length
+    ? `${withinCount} of ${comparisons.length} shown measurements within ${percent ? `±${percent}%` : 'the station default range'}.`
+    : 'Comparison appears when a run reports measured and expected values.';
+  if (el('tolerance-status').textContent !== summary) el('tolerance-status').textContent = summary;
+
   el('comparison').replaceChildren(...(rows.length ? [table(
-    ['Measurement', 'Measured', 'Expected', 'Absolute error', 'Relative error', 'Station default tolerance'],
-    rows.map(([name, measured, expected, tolerance, unit]) => [
+    ['Measurement', 'Measured', 'Expected', 'Absolute error', 'Relative error', 'Selected range', 'Comparison'],
+    comparisons.map(({ name, measured, expected, unit, low, high, within }) => [
       name, format(measured) + ' ' + unit, format(expected) + ' ' + unit,
       format(Math.abs(measured - expected)) + (unit === '%' ? ' pp' : ' ' + unit),
       expected ? format(100 * Math.abs((measured - expected) / expected)) + '%' : '—',
-      Number.isFinite(tolerance) ? '±' + format(tolerance) + (unit === '%' ? ' pp' : ' ' + unit) : '—',
+      format(low) + '–' + format(high) + ' ' + unit,
+      within ? 'Within range' : 'Outside range',
     ]))] : []));
   el('divider-range').replaceChildren();
-  if (run?.type === 'DIVIDER' && rows.length) {
-    const [, value, expected, tolerance] = rows[0];
-    const low = expected - tolerance, high = expected + tolerance;
+  if (run?.type === 'DIVIDER' && Number.isFinite(run.metrics?.voltage_v) && comparisons.length) {
+    const { measured: value, low, high } = comparisons[0];
     const min = Math.min(low, value) - .03, max = Math.max(high, value) + .03;
     const x = v => 32 + 456 * (v - min) / (max - min);
-    const caption = 'Measured ' + format(value) + ' V. Default range ' + format(low) + '–' + format(high) + ' V.';
+    const caption = 'Measured ' + format(value) + ' V. Selected range ' + format(low) + '–' + format(high) + ' V.';
     const box = el('divider-range');
     // Position attributes are computed from finite numbers; caption uses textContent.
     box.innerHTML = `<svg viewBox="0 0 520 42" role="img"><path d="M32 22H488" stroke="#cbd7e7" stroke-width="2"/><rect x="${x(low)}" y="14" width="${x(high)-x(low)}" height="16" rx="4" fill="#c1e8db"/><circle cx="${x(value)}" cy="22" r="7" fill="#2758cf"/></svg>`;
@@ -90,16 +104,15 @@ function showEngineering(run) {
     box.append(label);
   }
   const advice = run ? troubleshooting(run) : '';
-  const outside = run?.verdict === 'FAIL' ? rows.filter(([, value, expected, limit]) =>
-    Math.abs(value - expected) > limit + 1e-9).map(([name]) => name) : [];
+  const outside = run?.verdict === 'FAIL' ? comparisons.filter(row => !row.within).map(row => row.name) : [];
   el('diagnosis').hidden = !advice;
-  el('advice').textContent = (outside.length ? outside.join(' and ') + ' outside the documented default range. ' : '') + advice;
+  el('advice').textContent = (outside.length ? outside.join(' and ') + ' outside the run’s tolerance. ' : '') + advice;
   el('retest').disabled = Boolean(current.active || current.start_pending);
   const duration = run && ((run.completed_at ? Date.parse(run.completed_at) : Date.now()) - Date.parse(run.started_at)) / 1000;
   const cleanup = run?.cleanup;
   const period = run?.metrics?.frequency_hz > 0 ? format(1000 / run.metrics.frequency_hz) + ' ms period' : '';
   const source = run?.simulated === true ? 'Simulation' : run?.simulated === false ? 'Hardware' : '';
-  el('run-meta').textContent = [source, Number.isFinite(duration) && duration >= 0 && duration.toFixed(1) + ' s observed',
+  el('run-meta').textContent = [source, percent && `±${percent}% tolerance`, Number.isFinite(duration) && duration >= 0 && duration.toFixed(1) + ' s observed',
     period, ...(cleanup ? [2, 3].map(n => 'Board ' + n + ' cleanup: ' + words(cleanup['board' + n])) : [])]
     .filter(Boolean).join(' · ');
 }
@@ -158,14 +171,17 @@ function connectivity() {
     el('test').value = retry.type;
     configure();
   }
-  if (retry) el('fault').value = retry.fault;
+  if (retry) {
+    el('fault').value = retry.fault;
+    el('test-tolerance').value = retry.tolerance_pct ?? '';
+  }
   el('start').disabled = !ready || active || sending || (!retry && !el('verified').checked);
   el('start').textContent = retry ? 'Retry start' : 'Run test';
   el('verified').disabled = active || sending || Boolean(retry);
   el('start').title = ready ? '' : 'Wait until all three boards are online';
   el('stop').disabled = !active || current.active.phase === 'Stopping' || sending;
   el('stop').textContent = current.active?.phase === 'Stop unconfirmed' ? 'Retry stop' : 'Stop test';
-  el('test').disabled = el('fault').disabled = active || sending || Boolean(retry);
+  el('test').disabled = el('fault').disabled = el('test-tolerance').disabled = active || sending || Boolean(retry);
 }
 
 function runView() {
@@ -353,12 +369,16 @@ el('retest').addEventListener('click', () => {
   el('test').value = run.type;
   configure();
   if (tests[run.type][2].includes(run.fault)) el('fault').value = run.fault;
+  el('test-tolerance').value = run.tolerance_pct ?? '';
   el('setup').scrollIntoView();
   el('setup-heading').setAttribute('tabindex', '-1');
   el('setup-heading').focus({ preventScroll: true });
 });
 el('test').addEventListener('change', configure);
-el('start').addEventListener('click', () => post('/api/run', { type: el('test').value, fault: el('fault').value }));
+el('start').addEventListener('click', () => post('/api/run', {
+  type: el('test').value, fault: el('fault').value,
+  tolerance_pct: Number(el('test-tolerance').value) || null,
+}));
 el('stop').addEventListener('click', () => post('/api/stop', { id: current.active?.id }));
 el('show-current').addEventListener('click', () => { selected = null; showResult(); });
 window.addEventListener('resize', drawGraph);

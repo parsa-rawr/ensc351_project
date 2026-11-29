@@ -33,7 +33,9 @@ const setup = {
 function comparisonRows(run) {
   const m = run.metrics || {};
   const entries = run.type === 'DIVIDER' ? [
-    ['Voltage', m.voltage_v, m.expected_voltage_v, .10, 'V'],
+    ['Mean voltage', m.voltage_v, m.expected_voltage_v, .10, 'V'],
+    ['Minimum voltage', m.min_v, m.expected_voltage_v, .10, 'V'],
+    ['Maximum voltage', m.max_v, m.expected_voltage_v, .10, 'V'],
   ] : run.type === 'RC' ? [
     ['Charge τ', m.charge_tau_s ?? m.measured_tau_s, m.expected_tau_s, m.expected_tau_s * .25, 's'],
     ['Discharge τ', m.discharge_tau_s, m.expected_tau_s, m.expected_tau_s * .25, 's'],

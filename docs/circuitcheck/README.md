@@ -42,7 +42,7 @@ Each UDP request receives a JSON reply.
 | Request | Dashboard behavior |
 | --- | --- |
 | `STATUS` | Polls Board 1 for controller state and Board 2/3 connectivity. |
-| `RUN,<request_id>,<test_type>,<fault>` | Retries reuse the same request ID. The controller's returned string test ID identifies the run. |
+| `RUN,<request_id>,<test_type>,<fault>[,<tolerance_pct>]` | Retries reuse the same request ID and settings. The controller's returned string test ID identifies the run. |
 | `GET_RESULT,<test_id>` | Polls the controller's retained record, including progress, measurements, and cleanup acknowledgements. |
 | `ABORT,<test_id>` | Requests stop. Polling continues until the controller reports the final state. |
 
@@ -52,6 +52,14 @@ dashboard preserves that measurement and the two cleanup acknowledgements.
 A controller `ABORTED` run confirms safe cleanup. When the bridge sees a run
 created elsewhere, it can display or save it with the requested fault left
 blank, because the controller's status does not include that field.
+
+The test setup accepts ±5%, ±10%, ±15%, and ±20% of the expected measurement,
+or the station default. Selected tolerances require the compatible Board 1
+controller and Board 2 measurement service. Board 1 forwards the optional
+percentage in `ARM,<test_id>,<test_type>[,<tolerance_pct>]`, and Board 2 applies
+it to the divider voltage, RC time constants, or PWM frequency and duty cycle.
+Existing acquisition, signal and RC voltage endpoint checks still apply. The
+run history and CSV retain the selected percentage.
 
 The bridge reads the
 [Board 2 result fields](https://github.com/parsa-rawr/ensc351_project/blob/person-2-measurement/docs/board2.md),
