@@ -19,15 +19,6 @@ const setup = {
     formula: 'τ = R × C · Charge reaches 63.2% of the step at τ, discharge falls to 36.8%.',
     verify: 'Confirm the Board 3 drive pin, voltage, phase durations and discharged baseline. Confirm capacitor polarity if polarized.',
   },
-  PWM: {
-    title: 'Optical PWM',
-    purpose: 'Board 3 pulses an LED. Board 2 measures the light sensor signal for frequency, duty cycle, and sample timing.',
-    parts: 'LED and series resistor, Assignment 2 analog light sensor, MCP3208 and jumpers. Confirm the actual emitter resistor and sensor supply before wiring.',
-    wiring: 'Board 3 PWM output → series resistor and LED → Board 3 ground. Light from the LED reaches the sensor. Sensor analog out → Board 2 MCP3208 CH1 (DIP pin 2). Use the sensor reference ground for Board 2.',
-    expected: 'Board 2 defaults to 20 Hz (18–22 Hz), 50% duty (40–60%), and a 0.10 V hysteresis band around the configured threshold.',
-    formula: 'Period = 1 / frequency · Duty cycle = active time / period × 100%',
-    verify: 'Confirm the Board 3 PWM pin, LED resistor, sensor supply and output polarity. Check that the bright and dark readings straddle the configured hysteresis limits.',
-  },
 };
 
 function comparisonRows(run) {
@@ -56,7 +47,7 @@ function troubleshooting(run) {
   if (run.verdict !== 'FAIL') return '';
   if (run.simulated === true) return 'This result came from simulation. Review the configured simulated fault before using these results for the circuit.';
   if (/no_signal|signal_missing/i.test(run.fault_class || '')) {
-    return 'Board 2 detected no usable signal. Check the stimulus output and ADC channel. For optical PWM, align the LED and sensor and check the light threshold. Power off before moving wires.';
+    return 'Board 2 detected no usable signal. Check the stimulus output and ADC channel. Power off before moving wires.';
   }
   if (run.type === 'DIVIDER') {
     return 'Check the measured drive voltage, resistor ratio and midpoint connection to CH0. A low midpoint can come from low drive voltage, a larger top resistor or a smaller bottom resistor. Power off before checking resistors.';
