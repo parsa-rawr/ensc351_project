@@ -143,8 +143,8 @@ test('dashboard bridge, result history and reconnect on loopback', { timeout: 30
 
   assert.equal((await request('/api/run', { type: 'PWM', fault: 'WRONG_FREQ', tolerance_pct: 12 })).status, 400);
   assert.equal((await request('/api/run', { type: 'RC', fault: 'NONE', components: [50000, 1] })).status, 400);
-  assert.equal((await request('/api/run', { type: 'PWM', fault: 'NONE', components: [10000, 10000] })).status, 400);
-  const started = await request('/api/run', { type: 'PWM', fault: 'WRONG_FREQ', tolerance_pct: 15 });
+  assert.equal((await request('/api/run', { type: 'PWM', fault: 'NONE' })).status, 400);
+  const started = await request('/api/run', { type: 'RC', fault: 'WRONG_VALUE', tolerance_pct: 15 });
   assert.equal(started.status, 202);
   const { id } = await started.json();
   assert.equal(id, '754-aa.1');
@@ -157,9 +157,10 @@ test('dashboard bridge, result history and reconnect on loopback', { timeout: 30
   assert.equal((await request('/api/run', { type: 'RC', fault: 'NONE' })).status, 409);
 
   record.measurement_result = {
-    status: 'FAIL', simulated: true, fault: 'WRONG_FREQ', tolerance_pct: 15,
-    frequency_hz: 11.9, expected_hz: 20, sample_interval_ms: { jitter_pp: 0.21 },
-    samples: [{ t_s: 0.4, v: 1.23 }, { t_s: 0.1, v: 0.04 }],
+    status: 'FAIL', simulated: true, fault: 'WRONG_VALUE', tolerance_pct: 15,
+    charge_tau_s: 0.25, discharge_tau_s: 0.3, expected_tau_s: 0.5,
+    sample_interval_ms: { jitter_pp: 0.21 },
+    samples: [{ t_s: 0.4, v: 1.23, phase: 'discharge' }, { t_s: 0.1, v: 0.04, phase: 'charge' }],
   };
   record.cleanup_acknowledgements = { board2: 'pending', board3: 'pending' };
   const live = await until(async () => {
@@ -176,12 +177,14 @@ test('dashboard bridge, result history and reconnect on loopback', { timeout: 30
   assert.equal(saved.tolerance_pct, 15);
   assert.equal(saved.simulated, true);
   assert.equal(saved.samples.length, 2);
-  assert.equal(saved.fault_class, 'WRONG_FREQ');
-  assert.equal(saved.metrics.expected_frequency_hz, 20);
+  assert.equal(saved.fault_class, 'WRONG_VALUE');
+  assert.equal(saved.metrics.charge_tau_s, 0.25);
+  assert.equal(saved.metrics.discharge_tau_s, 0.3);
+  assert.equal(saved.metrics.expected_tau_s, 0.5);
   assert.equal(saved.metrics.jitter_ms, 0.21);
   assert.equal((await state()).network_latency_ms.board2.last, 0.2);
   const csv = await (await request('/api/runs/' + id + '/csv')).text();
-  assert.match(csv, /"11.9","20","0.21"/);
+  assert.match(csv, /"0.25","0.3","0.5","","","0.21"/);
   assert.match(csv, /"phase","tolerance_pct","divider_top_ohms","divider_bottom_ohms","rc_resistance_ohms","rc_capacitance_nf"/);
   assert.match(csv, /,"15","","","",""\r\n/);
 
@@ -213,7 +216,7 @@ test('dashboard bridge, result history and reconnect on loopback', { timeout: 30
   const rc = { type: 'RC', fault: 'NONE', components: [75000, 10000] };
   assert.equal((await request('/api/run', rc)).status, 504);
   assert.deepEqual((await state()).start_pending, rc);
-  assert.equal((await request('/api/run', { type: 'PWM', fault: 'NONE' })).status, 409);
+  assert.equal((await request('/api/run', { type: 'DIVIDER', fault: 'NONE' })).status, 409);
   assert.equal((await request('/api/run', { ...rc, components: [50000, 10000] })).status, 409);
   suppressRunReplies = false;
   const recovered = await (await request('/api/run', rc)).json();
