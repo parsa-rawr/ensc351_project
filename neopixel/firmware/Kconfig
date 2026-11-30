@@ -10,6 +10,11 @@ config CC_STANDALONE_REPEAT
     depends on CC_STANDALONE
     default n
 
+config CC_GPIO_STATUS
+    bool "Read CircuitCheck status from Linux GPIO0 output bits"
+    depends on CC_STANDALONE
+    default n
+
 config CC_PIXEL_COUNT
     int "Number of pixels"
     range 1 64
@@ -22,12 +27,12 @@ config CC_PIXEL_ORDER
 config CC_T0H_NS
     int "Zero high time (ns)"
     range 150 500
-    default 300
+    default 350
 
 config CC_T1H_NS
     int "One high time (ns)"
     range 500 1000
-    default 600
+    default 700
 
 config CC_PERIOD_NS
     int "Bit period (ns)"
@@ -37,4 +42,4 @@ config CC_PERIOD_NS
 config CC_RESET_US
     int "Low reset interval (microseconds)"
     range 80 1000
-    default 350
+    default 100

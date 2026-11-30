@@ -1,0 +1,13 @@
+[Unit]
+Description=CircuitCheck Pro R5 NeoPixel GPIO status firmware
+After=systemd-udev-settle.service
+Before=circuitcheck-neopixel.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'echo circuitcheck-neopixel-gpio-status.elf > /sys/class/remoteproc/remoteproc2/firmware && echo start > /sys/class/remoteproc/remoteproc2/state'
+ExecStop=-/bin/sh -c 'echo stop > /sys/class/remoteproc/remoteproc2/state'
+
+[Install]
+WantedBy=multi-user.target

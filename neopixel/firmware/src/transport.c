@@ -12,6 +12,7 @@
 #include "transport.h"
 
 #define SHM DT_CHOSEN(zephyr_ipc_shm)
+#define CC_LINUX_ENDPOINT 1024U
 static const struct device *const ipm = DEVICE_DT_GET(DT_CHOSEN(zephyr_ipc));
 static metal_phys_addr_t shared_phys = DT_REG_ADDR(SHM), resource_phys;
 static struct metal_io_region shared_io, resource_io;
@@ -112,11 +113,18 @@ static void transport(void *a, void *b, void *c)
             goto remove;
         }
     }
+    /* This R5 is the VIRTIO device. The Zephyr OpenAMP sample's Linux
+     * transport requires us to publish the negotiated name-service feature;
+     * without it rpmsg_create_ept succeeds locally but Linux never creates
+     * the rpmsg_chrdev endpoint. */
+    if (virtio_set_features(vdev, 1U << VIRTIO_RPMSG_F_NS) != 0) {
+        goto remove;
+    }
     if (rpmsg_init_vdev(&virtio, vdev, NULL, &shared_io, NULL) != 0) {
         goto remove;
     }
     if (rpmsg_create_ept(&endpoint, rpmsg_virtio_get_rpmsg_device(&virtio),
-                         "rpmsg_chrdev", RPMSG_ADDR_ANY, RPMSG_ADDR_ANY,
+                         "", CC_LINUX_ENDPOINT, RPMSG_ADDR_ANY,
                          receive, NULL) == 0) {
         while (true) {
             k_sem_take(&notification, K_MSEC(50));
