@@ -4,19 +4,24 @@ import os
 from pathlib import Path
 import struct
 import sys
+import time
 
 CORE = "79000000.r5f"
-FIRMWARE = "circuitcheck-neopixel-mcu-r5.elf"
+FIRMWARE = "circuitcheck-neopixel-gpio-serial-pmu.elf"
 RECORD = Path("/run/circuitcheck-neopixel/previous-firmware")
 EXPECTED = [(0xA1000000, 0x100000), (0xA1100000, 0xF00000)]
 
 
-def find_core():
-    matches = [p for p in Path("/sys/class/remoteproc").glob("remoteproc[0-9]*")
-               if (p / "name").read_text().strip() == CORE]
-    if len(matches) != 1:
-        raise RuntimeError(f"expected one remoteproc named {CORE}, found {len(matches)}")
-    return matches[0]
+def find_core(wait_seconds=0):
+    deadline = time.monotonic() + wait_seconds
+    while True:
+        matches = [p for p in Path("/sys/class/remoteproc").glob("remoteproc[0-9]*")
+                   if (p / "name").read_text().strip() == CORE]
+        if len(matches) == 1:
+            return matches[0]
+        if matches or time.monotonic() >= deadline:
+            raise RuntimeError(f"expected one remoteproc named {CORE}, found {len(matches)}")
+        time.sleep(0.2)
 
 
 def verify_reservation(core):
@@ -41,7 +46,7 @@ def verify_reservation(core):
 def main(action):
     if action == "enabled":
         return 0 if os.environ.get("NEOPIXEL_ENABLED") == "1" else 1
-    core = find_core()
+    core = find_core(wait_seconds=5 if action == "start" else 0)
     verify_reservation(core)
     state = core / "state"
     firmware = core / "firmware"
@@ -68,6 +73,7 @@ def main(action):
         return 0
     if mode != "offline" or not current or not Path("/lib/firmware", FIRMWARE).is_file():
         raise RuntimeError("MCU is occupied or the dedicated firmware file is missing")
+    RECORD.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
     if not RECORD.exists():
         with RECORD.open("x") as old:
             old.write(current + "\n")

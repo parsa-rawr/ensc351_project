@@ -5,33 +5,45 @@ if [[ $# != 1 || $EUID != 0 ]]; then
     exit 2
 fi
 repo=$(cd -- "$(dirname -- "$0")/../.." && pwd)
-firmware=/lib/firmware/circuitcheck-neopixel-mcu-r5.elf
-unit=/etc/systemd/system/circuitcheck-neopixel.service
+sources=(
+    "$1"
+    "$repo/neopixel/publisher.py"
+    "$repo/deploy/neopixel/remoteproc.py"
+    "$repo/deploy/systemd/circuitcheck-neopixel.service"
+    "$repo/deploy/systemd/circuitcheck-neopixel-r5.service"
+)
+destinations=(
+    /lib/firmware/circuitcheck-neopixel-gpio-serial-pmu.elf
+    /usr/local/libexec/circuitcheck/publisher.py
+    /usr/local/libexec/circuitcheck/remoteproc.py
+    /etc/systemd/system/circuitcheck-neopixel.service
+    /etc/systemd/system/circuitcheck-neopixel-r5.service
+)
 if systemctl is-active --quiet circuitcheck-neopixel.service; then
     echo "Stop the NeoPixel service before staging a replacement." >&2
     exit 1
 fi
-for pair in "$firmware" "$unit"; do
-    if [[ -e $pair || -L $pair ]]; then
-        if [[ $pair == "$firmware" ]]; then
-            source_file=$1
-        else
-            source_file=$repo/deploy/systemd/circuitcheck-neopixel.service
-        fi
-        if ! cmp -s -- "$source_file" "$pair"; then
-            echo "Refusing to overwrite $pair. Back it up and move it aside first." >&2
-            exit 1
-        fi
+for index in "${!sources[@]}"; do
+    source_file=${sources[index]}
+    destination=${destinations[index]}
+    if [[ ! -f $source_file || ! -r $source_file ]]; then
+        echo "Missing readable source file $source_file." >&2
+        exit 1
+    fi
+    if [[ -e $destination || -L $destination ]] &&
+        ! cmp -s -- "$source_file" "$destination"; then
+        echo "Refusing to overwrite $destination. Back it up and move it aside first." >&2
+        exit 1
     fi
 done
-if [[ ! -e $firmware ]]; then install -m 0644 -- "$1" "$firmware"; fi
-install -D -m 0644 "$repo/neopixel/publisher.py" /usr/local/libexec/circuitcheck/publisher.py
-install -D -m 0644 "$repo/deploy/neopixel/remoteproc.py" /usr/local/libexec/circuitcheck/remoteproc.py
+for index in "${!sources[@]}"; do
+    destination=${destinations[index]}
+    if [[ ! -e $destination ]]; then
+        install -D -m 0644 -- "${sources[index]}" "$destination"
+    fi
+done
 if [[ ! -e /etc/circuitcheck/neopixel.env ]]; then
     install -D -m 0644 "$repo/deploy/neopixel/neopixel.env.example" /etc/circuitcheck/neopixel.env
-fi
-if [[ ! -e $unit ]]; then
-    install -m 0644 "$repo/deploy/systemd/circuitcheck-neopixel.service" "$unit"
 fi
 systemctl daemon-reload
 echo "Files staged. Verify the GPIO and memory, then explicitly enable the service."

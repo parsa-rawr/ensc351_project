@@ -39,13 +39,10 @@ int main(void)
     assert(c.b && !c.r);
     assert(cc_render(CC_RUNNING, 120, 1, 8, 20, false).b >
            cc_render(CC_RUNNING, 120, 0, 8, 20, false).b);
-    for (unsigned i = 0; i < 3; i++) {
-        assert(cc_render(CC_PASS, i * 500, 0, 8, 20, false).g);
-        assert(!cc_render(CC_PASS, i * 500 + 230, 0, 8, 20, false).g);
-        assert(cc_render(CC_FAIL, i * 500, 0, 8, 20, false).r);
+    for (unsigned ms = 0; ms <= 2000; ms += 25) {
+        assert(cc_render(CC_PASS, ms, 0, 8, 20, false).g == 51);
+        assert(cc_render(CC_FAIL, ms, 0, 8, 20, false).r == 51);
     }
-    assert(cc_render(CC_PASS, 2000, 0, 8, 20, false).g == 51);
-    assert(cc_render(CC_FAIL, 2000, 0, 8, 20, false).r == 51);
     assert(cc_render(CC_ERROR, 0, 0, 8, 20, false).g == 0);
     assert(cc_render(CC_ERROR, 800, 0, 8, 20, false).g > 0);
     assert(cc_render(CC_STALE, 1000, 0, 8, 20, false).r > 0);

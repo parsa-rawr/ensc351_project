@@ -52,11 +52,8 @@ struct cc_rgbw cc_render(enum cc_state state, uint32_t ms, unsigned index,
         level = count > 1 ? ((ms / 120) % count == index ? 100 : 18)
                           : 20 + triangle(ms, 1000) * 80 / 100;
         break;
-    case CC_PASS:
-    case CC_FAIL:
-        color = state == CC_PASS ? green : red;
-        if (ms < 1500 && ms % 500 >= 220) level = 0;
-        break;
+    case CC_PASS: color = green; break;
+    case CC_FAIL: color = red; break;
     case CC_DISCONNECTED: color = amber; level = triangle(ms, 2600); break;
     case CC_ABORTED:
         color = orange;

@@ -11,7 +11,7 @@ config CC_STANDALONE_REPEAT
     default n
 
 config CC_GPIO_STATUS
-    bool "Read CircuitCheck status from Linux GPIO0 output bits"
+    bool "Read framed CircuitCheck status from Linux GPIO0 output latches"
     depends on CC_STANDALONE
     default n
 

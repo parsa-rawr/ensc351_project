@@ -75,7 +75,8 @@ static void enable_cycle_counter(void)
 			 :: "r"(pmcr), "r"(cycle_counter) : "memory");
 }
 
-static inline void wait_cycles(uint32_t start, uint32_t cycles)
+/* Keep the wait and serializer as distinct calls to preserve GPIO timing. */
+static __attribute__((noinline)) void wait_cycles(uint32_t start, uint32_t cycles)
 {
 	while ((uint32_t)(cpu_cycles() - start) < cycles) {
 		__asm__ volatile("nop");
@@ -107,7 +108,7 @@ static bool init_gpio23(void)
 	return true;
 }
 
-static void send_frame(const uint8_t frame[FRAME_BYTES])
+static __attribute__((noinline)) void send_frame(const uint8_t frame[FRAME_BYTES])
 {
 	unsigned int key = irq_lock();
 	for (size_t i = 0; i < FRAME_BYTES; i++) {
@@ -125,6 +126,7 @@ static void send_frame(const uint8_t frame[FRAME_BYTES])
 	wait_cycles(start, RESET_CYCLES);
 }
 
+#if defined(CONFIG_CC_STANDALONE) && !defined(CONFIG_CC_GPIO_STATUS)
 static void encode_color(uint8_t frame[FRAME_BYTES], struct cc_rgbw color,
 			 const uint8_t map[4])
 {
@@ -132,6 +134,80 @@ static void encode_color(uint8_t frame[FRAME_BYTES], struct cc_rgbw color,
 		cc_encode_pixel(&frame[i * CHANNELS], color, map, CHANNELS);
 	}
 }
+#endif
+
+#if defined(CONFIG_CC_GPIO_STATUS)
+#define GPIO_STATUS_DATA BIT(15)
+#define GPIO_STATUS_CLOCK BIT(16)
+#define GPIO_STATUS_LINES (GPIO_STATUS_DATA | GPIO_STATUS_CLOCK)
+#define GPIO_STATUS_STATE_BITS 5U
+#define GPIO_STATUS_STATE_MASK (BIT(GPIO_STATUS_STATE_BITS) - 1U)
+#define GPIO_STATUS_FRAME_BITS (2U * GPIO_STATUS_STATE_BITS + 1U)
+#define GPIO_RENDER_MS 25U
+#define GPIO_CYCLES_PER_MS ((uint32_t)(R5_CORE_HZ / 1000U))
+#define GPIO_POLL_CYCLES (GPIO_CYCLES_PER_MS / 2U)
+
+BUILD_ASSERT(CC_STATE_COUNT <= BIT(GPIO_STATUS_STATE_BITS));
+
+struct gpio_status_receiver {
+	uint32_t lines;
+	uint32_t started;
+	unsigned frame;
+	unsigned bits;
+	bool receiving;
+};
+
+static bool gpio_status_sample(struct gpio_status_receiver *receiver,
+			       uint32_t now, enum cc_state *state)
+{
+	/* Linux owns the clock and data lines. Sample both output latches together. */
+	uint32_t lines = sys_read32(GPIO_DATAOUT) & GPIO_STATUS_LINES;
+	uint32_t changed = lines ^ receiver->lines;
+	receiver->lines = lines;
+	if (receiver->receiving && cc_stale(now, receiver->started)) {
+		receiver->receiving = false;
+	}
+
+	if (changed == GPIO_STATUS_DATA && (lines & GPIO_STATUS_CLOCK)) {
+		if (!(lines & GPIO_STATUS_DATA)) {
+			/* A falling data edge with the clock high starts a new frame. */
+			receiver->started = now;
+			receiver->frame = 0;
+			receiver->bits = 0;
+			receiver->receiving = true;
+			return false;
+		}
+
+		/* A rising data edge with the clock high ends the frame. */
+		bool complete = receiver->receiving && receiver->bits == GPIO_STATUS_FRAME_BITS;
+		receiver->receiving = false;
+		if (!complete || (receiver->frame & 1U)) {
+			return false;
+		}
+		unsigned value = receiver->frame >> (GPIO_STATUS_STATE_BITS + 1U);
+		unsigned complement = (receiver->frame >> 1U) & GPIO_STATUS_STATE_MASK;
+		if ((value ^ complement) != GPIO_STATUS_STATE_MASK || value >= CC_STATE_COUNT) {
+			return false;
+		}
+		*state = (enum cc_state)value;
+		return true;
+	}
+
+	if (receiver->receiving && changed == GPIO_STATUS_LINES) {
+		/* The transmitter holds data stable across each clock transition. */
+		receiver->receiving = false;
+	} else if (receiver->receiving && changed == GPIO_STATUS_CLOCK &&
+		   (lines & GPIO_STATUS_CLOCK)) {
+		if (receiver->bits == GPIO_STATUS_FRAME_BITS) {
+			receiver->receiving = false;
+		} else {
+			receiver->frame = (receiver->frame << 1U) | !!(lines & GPIO_STATUS_DATA);
+			receiver->bits++;
+		}
+	}
+	return false;
+}
+#endif
 
 int main(void)
 {
@@ -158,61 +234,49 @@ int main(void)
 		wait_cycles(start, COLOR_DWELL_CYCLES);
 	}
 #elif defined(CONFIG_CC_GPIO_STATUS)
-	/* Linux owns GPIO0 lines 1,10,11,12,15 (status) and 16 (heartbeat).
-	 * Read only DATAOUT; never change these lines' direction or pad mux here. */
-	static const uint32_t gpio_masks[6] = {
-		BIT(1), BIT(10), BIT(11), BIT(12), BIT(15), BIT(16)
+	struct gpio_status_receiver receiver = {
+		.lines = sys_read32(GPIO_DATAOUT) & GPIO_STATUS_LINES,
 	};
 	enum cc_state state = CC_STARTUP;
 	enum cc_state previous = CC_STATE_COUNT;
 	uint8_t last_frame[sizeof(frame)];
-	uint32_t animation_start = k_uptime_get_32();
-	uint32_t heartbeat_time = animation_start;
-	uint32_t stable_raw = 0;
-	bool have_raw = false, have_heartbeat = false, sent = false;
-	unsigned heartbeat = 0;
+	uint32_t tick = cpu_cycles();
+	uint32_t now = 0;
+	uint32_t animation_start = 0;
+	uint32_t last_status = 0;
+	uint32_t last_render = 0;
+	bool sent = false;
 
 	while (true) {
-		uint32_t now = k_uptime_get_32();
-		uint32_t raw_a = sys_read32(GPIO_DATAOUT), raw_b;
-		k_busy_wait(1000);
-		raw_b = sys_read32(GPIO_DATAOUT);
-		uint32_t bits_a = 0, bits_b = 0;
-		for (unsigned i = 0; i < ARRAY_SIZE(gpio_masks); i++) {
-			if (raw_a & gpio_masks[i]) bits_a |= BIT(i);
-			if (raw_b & gpio_masks[i]) bits_b |= BIT(i);
+		/* Use the same counter as the waveform. The status receiver keeps
+		 * polling without depending on a Zephyr timer interrupt or idle wake. */
+		uint32_t poll = cpu_cycles();
+		uint32_t elapsed = (uint32_t)(poll - tick) / GPIO_CYCLES_PER_MS;
+		tick += elapsed * GPIO_CYCLES_PER_MS;
+		now += elapsed;
+		if (gpio_status_sample(&receiver, now, &state)) {
+			last_status = now;
+		} else if (state != CC_OFF && cc_stale(now, last_status)) {
+			state = CC_ERROR;
 		}
-		if (bits_a == bits_b) {
-			stable_raw = bits_b;
-			have_raw = true;
-			unsigned next_heartbeat = (stable_raw >> 5) & 1U;
-			if (!have_heartbeat || next_heartbeat != heartbeat) {
-				heartbeat = next_heartbeat;
-				heartbeat_time = now;
-				have_heartbeat = true;
-				enum cc_state next = (enum cc_state)(stable_raw & 0x1fU);
-				state = next < CC_STATE_COUNT ? next : CC_ERROR;
+		if (state != previous || (uint32_t)(now - last_render) >= GPIO_RENDER_MS) {
+			last_render = now;
+			if (state != previous) {
+				previous = state;
+				animation_start = now;
+			}
+			for (unsigned i = 0; i < PIXELS; i++) {
+				struct cc_rgbw pixel = cc_render(state, now - animation_start, i,
+					PIXELS, 20, true);
+				cc_encode_pixel(&frame[i * CHANNELS], pixel, map, CHANNELS);
+			}
+			if (!sent || memcmp(last_frame, frame, sizeof(frame)) != 0) {
+				send_frame(frame);
+				memcpy(last_frame, frame, sizeof(frame));
+				sent = true;
 			}
 		}
-		if (!have_heartbeat || (uint32_t)(now - heartbeat_time) >= CC_STALE_MS) {
-			state = (uint32_t)(now - animation_start) < 3000U
-				? CC_STARTUP : CC_ERROR;
-		}
-		if (state != previous) {
-			previous = state;
-			animation_start = now;
-		}
-		for (unsigned i = 0; i < PIXELS; i++) {
-			struct cc_rgbw pixel = cc_render(state, now - animation_start, i,
-				PIXELS, 20, true);
-			cc_encode_pixel(&frame[i * CHANNELS], pixel, map, CHANNELS);
-		}
-		if (!sent || memcmp(last_frame, frame, sizeof(frame)) != 0) {
-			send_frame(frame);
-			memcpy(last_frame, frame, sizeof(frame));
-			sent = true;
-		}
-		k_msleep(5);
+		wait_cycles(poll, GPIO_POLL_CYCLES);
 	}
 #else
 	enum cc_state previous = CC_STATE_COUNT;
