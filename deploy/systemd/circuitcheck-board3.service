@@ -9,7 +9,7 @@ Environment=BOARD1_IP=192.168.50.1
 Environment=BOARD3_BIND_IP=0.0.0.0
 Environment="BOARD3_RC_OPTIONS=--drive-line GPIO22 --controller-baseline --baseline-limit-volts 0.10"
 EnvironmentFile=-/etc/circuitcheck-board3.env
-ExecStart=/usr/bin/python3 /opt/circuitcheck-board3/station.py --board1-ip ${BOARD1_IP} --bind-ip ${BOARD3_BIND_IP} --rc-library /opt/circuitcheck-board3/libboard3_rc_io.so $BOARD3_RC_OPTIONS $BOARD3_DIVIDER_OPTIONS $BOARD3_PWM_OPTIONS
+ExecStart=/usr/bin/python3 /opt/circuitcheck-board3/station.py --board1-ip ${BOARD1_IP} --bind-ip ${BOARD3_BIND_IP} --rc-library /opt/circuitcheck-board3/libboard3_rc_io.so $BOARD3_RC_OPTIONS $BOARD3_DIVIDER_OPTIONS $BOARD3_PWM_OPTIONS $BOARD3_SUPPLY_OPTIONS
 StandardInput=null
 Restart=on-failure
 RestartSec=3s

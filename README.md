@@ -1,5 +1,11 @@
 # Person 3 · Board 3 stimulus station
 
+Hardware PWM for the programmable voltage generator is implemented as a
+standalone C driver and bounded bench command. See
+[Phase 1 setup and verification](docs/voltage-generator.md) and the
+[dashboard and test deployment guide](docs/power-supply-setup.md). Host tests pass;
+target pin configuration and electrical verification remain pending.
+
 Board 3 configures circuit faults, applies stimulus, and returns its outputs to
 safe idle. Board 2 takes the measurements and sends `RESULT` to Board 1.
 

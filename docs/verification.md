@@ -1,5 +1,16 @@
 # Host verification: divider and RC diagnostics
 
+## Programmable voltage generator Phase 1
+
+The C sysfs PWM driver and pwm_output bench CLI passed the file-backed
+PWM tests and existing diagnostic and Board 3 protocol suites. Build used
+GCC 14 with strict warnings. PWM tests cover duty conversion including zero
+and full duty, invalid inputs, active ownership, locking, SIGINT/SIGTERM and
+I/O failures. This evidence verifies software behavior. Target USB SSH
+timed out during inspection, so installed overlay/device-path discovery and
+physical voltage, frequency, duty, ripple and settling are pending.
+See [the Phase 1 checklist](voltage-generator.md) for the next task.
+
 Verified on a Linux x86-64 host with GCC 14.2.0 and Python 3.12.
 These are host simulation results, not physical board measurements.
 

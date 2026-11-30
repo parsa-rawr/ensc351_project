@@ -19,6 +19,9 @@ add_subdirectory(board3)
 include(CTest)
 if(BUILD_TESTING)
     find_package(Python3 COMPONENTS Interpreter REQUIRED)
+    add_test(NAME pwm_output
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/pwm_output.py"
+                "$<TARGET_FILE:pwm_output>")
     add_test(NAME diagnostic_scenarios
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/smoke.py"
                 "$<TARGET_FILE:board_diagnostics>")

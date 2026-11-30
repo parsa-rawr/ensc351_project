@@ -1,3 +1,8 @@
 add_library(board3_rc_io SHARED rc_io.c)
 target_link_libraries(board3_rc_io PRIVATE hal)
 set_property(TARGET hal PROPERTY POSITION_INDEPENDENT_CODE ON)
+add_library(hardware_pwm SHARED ../hal/src/pwm.c)
+target_include_directories(hardware_pwm PUBLIC ../hal/include)
+target_link_libraries(hardware_pwm PUBLIC m)
+add_executable(pwm_output pwm_output.c)
+target_link_libraries(pwm_output PRIVATE hardware_pwm)

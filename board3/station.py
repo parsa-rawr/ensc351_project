@@ -4,6 +4,7 @@
 import argparse
 import ipaddress
 import math
+import os
 import re
 import secrets
 import selectors
@@ -41,16 +42,20 @@ class Test:
     probe_nonce: str | None = None
     probe_sent_at: float = -math.inf
     pwm_high: bool = False
+    drive_cents: int = 0
 
 
 class Station:
     def __init__(self, max_stimulus_seconds, hardware=None, baseline_limit=None,
                  rc_phase_seconds=RC_PHASE_SECONDS, remote_baseline=None, relay_baseline=False,
-                 divider_hardware=None, fault_selector=None, pwm_hardware=None):
+                 divider_hardware=None, fault_selector=None, pwm_hardware=None, supply=None,
+                 supply_tests=()):
         self.max_stimulus_seconds = max_stimulus_seconds
         self.hardware_by_test = {"RC": hardware, "DIVIDER": divider_hardware, "PWM": pwm_hardware}
-        self.physical = any(device is not None for device in self.hardware_by_test.values())
+        self.physical = bool(supply_tests) or any(device is not None for device in self.hardware_by_test.values())
         self.fault_selector = fault_selector
+        self.supply = supply
+        self.supply_tests = frozenset(supply_tests)
         self.baseline_limit = baseline_limit
         self.rc_phase_seconds = rc_phase_seconds
         self.remote_baseline = remote_baseline
@@ -138,10 +143,17 @@ class Station:
             return min(finish, expiry)
         return min(discharge, expiry)
 
-    def prepare(self, test_id, test_type, fault, now):
+    def prepare(self, test_id, test_type, fault, now, drive_cents=0):
+        if self.supply and (self.supply.owner or self.supply.failed):
+            return f"ERROR,{test_id},power_supply_not_idle"
         if fault not in FAULTS_BY_TEST.get(test_type, ()):
             return f"ERROR,{test_id},invalid_type_or_fault"
         hardware = self.hardware_by_test.get(test_type)
+        if drive_cents:
+            if test_type not in self.supply_tests:
+                return f"ERROR,{test_id},programmable_voltage_route_unavailable"
+            hardware = self.supply.test_drive(0 if fault == "NO_SIGNAL" else drive_cents,
+                                              hardware if test_type == "PWM" else None)
         if self.physical and (hardware is None or
                               (fault == "WRONG_VALUE" and self.fault_selector is None)):
             return f"ERROR,{test_id},unsupported_physical_configuration"
@@ -152,10 +164,10 @@ class Station:
         if self.active is not None:
             if self.active.test_id != test_id:
                 return f"ERROR,{test_id},station_busy"
-            if (self.active.test_type, self.active.fault) != (test_type, fault):
+            if (self.active.test_type, self.active.fault, self.active.drive_cents) != (test_type, fault, drive_cents):
                 return f"ERROR,{test_id},conflicting_prepare"
         else:
-            self.active = Test(test_id, test_type, fault, hardware=hardware)
+            self.active = Test(test_id, test_type, fault, hardware=hardware, drive_cents=drive_cents)
             if hardware is not None:
                 self.active.prepare_deadline = now + self.max_stimulus_seconds
                 hardware.acquire()
@@ -187,7 +199,10 @@ class Station:
         if voltage is None or not 0 <= voltage <= 3.6:
             return False
         self.active.baseline_mv = math.ceil(voltage * 1000)
-        if voltage > self.baseline_limit:
+        limit = self.baseline_limit
+        if self.active.drive_cents:
+            limit = min(limit, self.active.drive_cents / 2000)
+        if voltage > limit:
             self.report_rc(self.active, "baseline")
             return False
         self.active.phase = "ready"
@@ -281,12 +296,18 @@ class Station:
             return f"PONG,3,{fields[1]}"
         if command == "RC_BASELINE" and len(fields) == 4:
             return self.accept_baseline(*fields[1:], now)
+        drive_cents = 0
+        if command == "PREPARE" and len(fields) == 5:
+            setting = fields.pop()
+            if not re.fullmatch(r'V[0-9]{2,3}', setting) or not 10 <= int(setting[1:]) <= 330:
+                return None
+            drive_cents = int(setting[1:])
         field_counts = {"PREPARE": 4, "START": 3, "ABORT": 2}
         if field_counts.get(command) != len(fields) or not TEST_ID.fullmatch(fields[1]):
             return None
         test_id = fields[1]
         if command == "PREPARE":
-            return self.prepare(test_id, fields[2], fields[3], now)
+            return self.prepare(test_id, fields[2], fields[3], now, drive_cents)
         if command == "START":
             return self.start(test_id, fields[2], now)
         if self.active is not None and self.active.test_id == test_id:
@@ -339,6 +360,8 @@ def serve(board1_ip, bind_ip, max_stimulus_seconds, station=None):
             send_reply(f"ERROR,{test_id},hardware_io")
 
         def update(now):
+            if station.supply:
+                station.supply.expire(now)
             test_id = station.active.test_id if station.active else None
             try:
                 deadline = station.update(now)
@@ -368,6 +391,15 @@ def serve(board1_ip, bind_ip, max_stimulus_seconds, station=None):
                     continue
                 now = time.monotonic()
                 update(now)
+                if station.supply and source[0] == board1_ip and packet.startswith(b'SUPPLY,'):
+                    response = station.supply.packet(packet, station.active is not None or
+                                                     bool(station.failed_cleanup), now)
+                    if response is not None:
+                        try:
+                            udp.sendto(response, source)
+                        except OSError as exc:
+                            station.log(f"could not send supply reply: {exc}")
+                    continue
                 if source != controller:
                     continue
                 try:
@@ -380,6 +412,8 @@ def serve(board1_ip, bind_ip, max_stimulus_seconds, station=None):
                 if reply is not None:
                     send_reply(reply, source)
         finally:
+            if station.supply:
+                station.supply.close()
             station.stop("station exiting")
             send_report()
 
@@ -394,6 +428,9 @@ def main():
     parser.add_argument("--drive-line", help="confirmed GPIO line name for the RC resistor input")
     parser.add_argument("--divider-drive-line", help="confirmed GPIO line name for the top of the divider")
     parser.add_argument("--pwm-drive-line", help="GPIO output for optical PWM (assigned GPIO25, physical pin 22)")
+    parser.add_argument("--supply-channel", help="exported hardware PWM channel for the voltage supply")
+    parser.add_argument("--supply-tests", default="", help="physically wired routes, e.g. DIVIDER,RC,PWM")
+    parser.add_argument("--supply-library", default="/opt/circuitcheck-board3/libhardware_pwm.so")
     parser.add_argument("--fault-select-line", help="GPIO for the resistor switch (LOW nominal, HIGH fault)")
     parser.add_argument("--adc-spi", help="local MCP3208 SPI device")
     parser.add_argument("--adc-channel", type=int, choices=range(8))
@@ -403,6 +440,23 @@ def main():
     parser.add_argument("--baseline-limit-volts", type=float)
     parser.add_argument("--bench-rc", action="store_true", help="run one supervised RC waveform locally and exit")
     args = parser.parse_args()
+    supply_tests = args.supply_tests.split(",") if args.supply_tests else []
+    if any(test not in FAULTS_BY_TEST for test in supply_tests) or (supply_tests and not args.supply_channel):
+        parser.error("--supply-tests requires an exported PWM channel and valid test names")
+    if "PWM" in supply_tests and not args.pwm_drive_line:
+        parser.error("programmable PWM requires a separate optical switch GPIO")
+    if "RC" in supply_tests and not (args.board2_baseline_ip or args.controller_baseline):
+        parser.error("programmable RC requires a Board 2 baseline")
+    supply = None
+    if args.supply_channel:
+        key = os.environ.get("BOARD3_SUPPLY_KEY", "")
+        if not re.fullmatch(r"[a-fA-F0-9]{64}", key):
+            parser.error("BOARD3_SUPPLY_KEY must contain 64 hex characters")
+        if args.bench_rc:
+            parser.error("run the supply service separately from --bench-rc")
+        from supply import Supply
+
+        supply = Supply(args.supply_library, args.supply_channel, bytes.fromhex(key))
     if not math.isfinite(args.max_stimulus_seconds) or args.max_stimulus_seconds <= 0:
         parser.error("--max-stimulus-seconds must be finite and positive")
     if not math.isfinite(args.rc_phase_seconds) or args.rc_phase_seconds <= 0:
@@ -468,6 +522,7 @@ def main():
             args.max_stimulus_seconds, hardware, args.baseline_limit_volts,
             args.rc_phase_seconds, remote_baseline, relay_baseline=args.controller_baseline,
             divider_hardware=divider_hardware, fault_selector=fault_selector, pwm_hardware=pwm_hardware,
+            supply=supply, supply_tests=supply_tests,
         )
         serve(str(args.board1_ip), str(args.bind_ip), args.max_stimulus_seconds, station)
 
