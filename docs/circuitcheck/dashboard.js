@@ -107,7 +107,7 @@ function showEngineering(run) {
   const outside = run?.verdict === 'FAIL' ? comparisons.filter(row => !row.within).map(row => row.name) : [];
   el('diagnosis').hidden = !advice;
   el('advice').textContent = (outside.length ? outside.join(' and ') + ' outside the run’s tolerance. ' : '') + advice;
-  el('retest').disabled = Boolean(current.active || current.start_pending);
+  el('retest').disabled = Boolean(current.active || current.start_pending || !tests[run?.type]);
   const duration = run && ((run.completed_at ? Date.parse(run.completed_at) : Date.now()) - Date.parse(run.started_at)) / 1000;
   const cleanup = run?.cleanup;
   const period = run?.metrics?.frequency_hz > 0 ? format(1000 / run.metrics.frequency_hz) + ' ms period' : '';
@@ -124,7 +124,6 @@ function showEngineering(run) {
 const tests = {
   DIVIDER: ['Resistor divider', 'Compare the measured divider voltage with the expected value.', ['NONE', 'NO_SIGNAL']],
   RC: ['RC charge and discharge', 'Measure both time constants and review the voltage curve.', ['NONE', 'NO_SIGNAL']],
-  PWM: ['PWM verification', 'Measure frequency, duty cycle, and jitter at the measurement station.', ['NONE', 'WRONG_FREQ', 'NO_SIGNAL']],
 };
 const faults = { NONE: 'None', WRONG_VALUE: 'Wrong component value', WRONG_FREQ: 'Wrong frequency', NO_SIGNAL: 'No signal' };
 const metrics = {
@@ -212,7 +211,7 @@ function configure() {
   el('verified').checked = false;
   el('divider-components').hidden = type !== 'DIVIDER';
   el('rc-components').hidden = type !== 'RC';
-  el('component-hint').hidden = type === 'PWM';
+  el('component-hint').hidden = false;
   el('component-error').textContent = '';
   document.querySelectorAll('.component-fields input').forEach(input => input.removeAttribute('aria-invalid'));
   showComponentPreview();
@@ -277,7 +276,7 @@ function showResult() {
   }
   if (run?.fault_class) details.push('Detected fault: ' + (faults[run.fault_class] || run.fault_class));
   if (run?.message) details.push(run.message);
-  el('classification').textContent = details.join(' · ') || (run ? tests[run.type][0] : 'Awaiting a test.');
+  el('classification').textContent = details.join(' · ') || (run ? tests[run.type]?.[0] || 'Legacy PWM result' : 'Awaiting a test.');
   el('metrics').replaceChildren(...Object.entries(metrics).filter(([key]) => Number.isFinite(run?.metrics?.[key]))
     .map(([key, [label, unit]]) => {
       const cell = document.createElement('div');
@@ -371,7 +370,7 @@ function showHistory() {
   el('history-body').replaceChildren(...runs.map(run => {
     const row = document.createElement('tr');
     for (const value of [
-      new Date(run.completed_at).toLocaleString(), tests[run.type][0], run.verdict,
+      new Date(run.completed_at).toLocaleString(), tests[run.type]?.[0] || 'Legacy PWM result', run.verdict,
       run.simulated === true ? 'Simulation' : run.simulated === false ? 'Hardware' : '—',
       faults[run.fault_class] || run.fault_class || '—',
     ]) row.insertCell().textContent = value;
@@ -439,7 +438,7 @@ el('fault').addEventListener('change', () => {
 });
 el('retest').addEventListener('click', () => {
   const run = runView();
-  if (!run || current.active || current.start_pending) return;
+  if (!run || !tests[run.type] || current.active || current.start_pending) return;
   el('test').value = run.type;
   configure();
   if (tests[run.type][2].includes(run.fault)) el('fault').value = run.fault;
