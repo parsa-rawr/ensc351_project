@@ -1,0 +1,3 @@
+#include "pixel-pin.overlay"
+
+/ { chosen { zephyr,sram = &ddr1; }; };

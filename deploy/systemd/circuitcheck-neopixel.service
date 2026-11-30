@@ -1,0 +1,25 @@
+[Unit]
+Description=CircuitCheck Pro R5 NeoPixel status display
+After=circuit_controller.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/circuitcheck/neopixel.env
+RuntimeDirectory=circuitcheck-neopixel
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=yes
+ExecCondition=/usr/bin/python3 /usr/local/libexec/circuitcheck/remoteproc.py enabled
+ExecStartPre=/usr/bin/python3 /usr/local/libexec/circuitcheck/remoteproc.py start
+ExecStart=/usr/bin/python3 /usr/local/libexec/circuitcheck/publisher.py --core 79000000.r5f --brightness ${NEOPIXEL_BRIGHTNESS}
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

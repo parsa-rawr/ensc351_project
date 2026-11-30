@@ -182,6 +182,8 @@ the controller starts before its route is ready.
 
 For optional USB speaker announcements, see the
 [Board 1 audio setup](controller-audio.md).
+For the optional R5 status display, see the
+[NeoPixel setup and hardware qualification](controller-neopixel.md).
 
 ## Network configuration and troubleshooting
 

@@ -27,4 +27,11 @@ if(BUILD_TESTING)
                 "$<TARGET_FILE:circuit_controller>"
                 "${CMAKE_CURRENT_SOURCE_DIR}/controller/tools/mock_board.py")
     set_tests_properties(controller_scenarios PROPERTIES TIMEOUT 90)
+    add_executable(neopixel_render_test neopixel/tests/render_test.c neopixel/render.c)
+    target_include_directories(neopixel_render_test PRIVATE neopixel)
+    target_compile_options(neopixel_render_test PRIVATE -UNDEBUG)
+    add_test(NAME neopixel_render COMMAND neopixel_render_test)
+    add_test(NAME neopixel_publisher
+        COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/neopixel/tests/test_publisher.py")
 endif()

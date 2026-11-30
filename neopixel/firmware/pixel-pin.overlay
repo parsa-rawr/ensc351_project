@@ -1,0 +1,19 @@
+#include <zephyr/dt-bindings/pinctrl/ti-k3-pinctrl.h>
+
+/ {
+    cc_mcu_pinctrl: pinctrl@4084000 {
+        compatible = "ti,k3-pinctrl";
+        reg = <0x04084000 0x84>;
+
+        cc_pixel_pin: cc-pixel-pin {
+            /* HAT16, SoC ball B5, MCU_UART0_CTSn.MCU_GPIO0_7 */
+            pinmux = <K3_PINMUX(0x01c, PIN_OUTPUT, MUX_MODE_7)>;
+        };
+    };
+};
+&uart1 { status = "disabled"; };
+&mcu_gpio0 {
+    status = "okay";
+    pinctrl-0 = <&cc_pixel_pin>;
+    pinctrl-names = "default";
+};
