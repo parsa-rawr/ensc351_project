@@ -51,6 +51,11 @@ int main(void)
            cc_render(CC_ABORTED, 800, 0, 8, 20, false).r);
     assert(cc_render(CC_WHITE, 0, 0, 8, 20, true).w == 51);
     assert(cc_render(CC_WHITE, 0, 0, 8, 20, false).r == 51);
+    const struct cc_rgbw primaries[] = {{12, 0, 0, 0}, {0, 12, 0, 0}, {0, 0, 12, 0}};
+    for (unsigned i = 0; i < 3; i++) {
+        c = cc_render((enum cc_state)(CC_RED_5 + i), 0, 0, 8, 20, true);
+        assert(!memcmp(&c, &primaries[i], sizeof(c)));
+    }
 
     uint8_t packet[CC_PACKET] = {'C', 'C', 'N', 'P', 1, CC_PASS, 20, 0, 1, 0, 0, 0,
                                  255, 0, 0, 0, 42, 0, 0, 0};

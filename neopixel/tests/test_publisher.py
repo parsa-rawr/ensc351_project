@@ -70,6 +70,10 @@ class StatusTests(unittest.TestCase):
         self.assertEqual([manual_state("identify", second, 10) for second in range(0, 10, 2)],
                          [State.RED, State.GREEN, State.BLUE, State.WHITE, State.ANIMATION])
         self.assertEqual(manual_state("off", 0, 5), State.OFF)
+        self.assertEqual(
+            [manual_state("primaries-5", second, 15) for second in (0, 4.99, 5, 9.99, 10, 14.99)],
+            [State.RED_5, State.RED_5, State.GREEN_5, State.GREEN_5, State.BLUE_5, State.BLUE_5],
+        )
 
 
 if __name__ == "__main__":

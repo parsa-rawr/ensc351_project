@@ -33,12 +33,17 @@ class State(IntEnum):
     PURPLE = 15
     WHITE = 16
     ANIMATION = 17
+    RED_5 = 18
+    GREEN_5 = 19
+    BLUE_5 = 20
 
 
 MANUAL = {state.name.lower(): state for state in
           (State.OFF, State.RED, State.GREEN, State.BLUE, State.AMBER,
            State.PURPLE, State.WHITE, State.ANIMATION)}
 IDENTIFY = (State.RED, State.GREEN, State.BLUE, State.WHITE, State.ANIMATION)
+PRIMARY_TEST = (State.RED_5, State.GREEN_5, State.BLUE_5)
+PRIMARY_HOLD_SECONDS = 5
 INTERVAL = 0.2
 STARTUP_SECONDS = 3
 WIRE_STEP = 0.005
@@ -52,6 +57,7 @@ GPIO_PADS = {DATA_GPIO: 0x0408403C, CLOCK_GPIO: 0x04084040}
 GPIO_MASK = (1 << DATA_GPIO) | (1 << CLOCK_GPIO)
 PAD_DEFAULT = 0x00050007
 PAD_TX_DISABLE = 1 << 21
+PAD_BOOT_ISOLATED = 0x08214007
 
 
 def interpret(status):
@@ -99,6 +105,8 @@ def read_state():
 
 
 def manual_state(command, elapsed, duration):
+    if command == "primaries-5":
+        return PRIMARY_TEST[min(int(elapsed / PRIMARY_HOLD_SECONDS), len(PRIMARY_TEST) - 1)]
     if command == "identify":
         return IDENTIFY[min(int(elapsed * len(IDENTIFY) / duration), len(IDENTIFY) - 1)]
     return MANUAL[command]
@@ -126,12 +134,12 @@ def write_register(page, address, value):
     struct.pack_into("<I", page, address % mmap.PAGESIZE, value)
 
 
-def restore_pad(line, offset, gpio, pads, address, original):
+def restore_pad(line, offset, gpio, pads, address, original, claimed):
     line.set_direction_input()
     if not read_register(gpio, GPIO_DIRECTION) & (1 << offset):
         raise RuntimeError(f"GPIO{offset} did not return to input")
     current = read_register(pads, address)
-    if current not in (original, original | PAD_TX_DISABLE):
+    if current not in (original, claimed, claimed | PAD_TX_DISABLE):
         raise RuntimeError(f"GPIO{offset} pad changed while it was in use")
     if current != original:
         write_register(pads, address, original)
@@ -167,16 +175,17 @@ class GpioPublisher:
 
             for offset, line in lines.items():
                 address = GPIO_PADS[offset]
-                if read_register(pads, address) != PAD_DEFAULT:
-                    raise RuntimeError(f"unexpected pad configuration for MCU GPIO{offset}")
+                original = read_register(pads, address)
+                if original not in (PAD_DEFAULT, PAD_BOOT_ISOLATED):
+                    raise RuntimeError(f"unexpected pad configuration for MCU GPIO{offset}: {original:#010x}")
                 line.request(consumer="circuitcheck-neopixel", type=gpiod.LINE_REQ_DIR_IN)
                 resources.callback(line.release)
-                original = read_register(pads, address)
-                if original != PAD_DEFAULT:
+                claimed = read_register(pads, address)
+                if claimed != PAD_DEFAULT:
                     raise RuntimeError(f"GPIO{offset} pad changed on request")
-                resources.callback(restore_pad, line, offset, gpio, pads, address, original)
-                write_register(pads, address, original | PAD_TX_DISABLE)
-                if read_register(pads, address) != original | PAD_TX_DISABLE:
+                resources.callback(restore_pad, line, offset, gpio, pads, address, original, claimed)
+                write_register(pads, address, claimed | PAD_TX_DISABLE)
+                if read_register(pads, address) != claimed | PAD_TX_DISABLE:
                     raise RuntimeError(f"GPIO{offset} transmitter is not disabled")
 
             if read_register(gpio, GPIO_DIRECTION) & GPIO_MASK != GPIO_MASK:
@@ -223,12 +232,13 @@ class GpioPublisher:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--gpiochip", help="override the detected MCU GPIO chip")
-    parser.add_argument("--manual", choices=(*MANUAL, "identify"))
+    parser.add_argument("--manual", choices=(*MANUAL, "identify", "primaries-5"))
     parser.add_argument("--seconds", type=float, default=5,
                         help="manual hold time, 1..30")
     args = parser.parse_args()
     if not 1 <= args.seconds <= 30:
         parser.error("--seconds must be between 1 and 30")
+    duration = len(PRIMARY_TEST) * PRIMARY_HOLD_SECONDS if args.manual == "primaries-5" else args.seconds
 
     stop = False
 
@@ -246,16 +256,20 @@ def main():
             while not stop:
                 elapsed = time.monotonic() - start
                 if args.manual:
-                    if elapsed >= args.seconds:
+                    if elapsed >= duration:
                         break
-                    state = manual_state(args.manual, elapsed, args.seconds)
+                    state = manual_state(args.manual, elapsed, duration)
                 else:
                     state = State.STARTUP if elapsed < STARTUP_SECONDS else read_state()
                 output.send(state)
                 if state != previous:
                     print(f"NeoPixel: {state.name}", flush=True)
                     previous = state
-                time.sleep(INTERVAL)
+                delay = INTERVAL
+                if args.manual == "primaries-5":
+                    next_color_at = (int(elapsed / PRIMARY_HOLD_SECONDS) + 1) * PRIMARY_HOLD_SECONDS
+                    delay = min(delay, max(0, start + next_color_at - time.monotonic()))
+                time.sleep(delay)
         finally:
             output.close()
     except (OSError, RuntimeError, ImportError) as error:

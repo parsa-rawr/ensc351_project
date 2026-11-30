@@ -43,6 +43,10 @@ struct cc_rgbw cc_render(enum cc_state state, uint32_t ms, unsigned index,
                                      : (struct cc_rgbw){255, 255, 255, 0};
     struct cc_rgbw color = {0};
     unsigned level = 100;
+    if (state >= CC_RED_5 && state <= CC_BLUE_5) {
+        state = (enum cc_state)(CC_RED + (state - CC_RED_5));
+        if (brightness > 5) brightness = 5;
+    }
     switch (state) {
     case CC_STARTUP: color = purple; level = 10 + triangle(ms, 2800) * 9 / 10; break;
     case CC_READY: color = green; level = 30; break;

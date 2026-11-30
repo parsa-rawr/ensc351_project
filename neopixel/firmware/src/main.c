@@ -24,7 +24,7 @@
 #define PAD_TX_DISABLE BIT(21)
 
 #define PIXELS CONFIG_CC_PIXEL_COUNT
-#define CHANNELS 4
+#define CHANNELS (sizeof(CONFIG_CC_PIXEL_ORDER) - 1)
 #define FRAME_BYTES (PIXELS * CHANNELS)
 
 /* SFU NeoPixel timing: the R5 runs at 800 MHz (1.25 ns per cycle). */
@@ -40,7 +40,7 @@
 #define FRAME_CYCLES ((uint32_t)(R5_CORE_HZ / 40ULL)) /* 25 ms */
 
 BUILD_ASSERT(PIXELS == 8);
-BUILD_ASSERT(CHANNELS == 4);
+BUILD_ASSERT(CHANNELS == 3 || CHANNELS == 4);
 BUILD_ASSERT(CONFIG_CC_T0H_NS == 350);
 BUILD_ASSERT(CONFIG_CC_T1H_NS == 700);
 BUILD_ASSERT(CONFIG_CC_PERIOD_NS == 1250);
@@ -267,7 +267,7 @@ int main(void)
 			}
 			for (unsigned i = 0; i < PIXELS; i++) {
 				struct cc_rgbw pixel = cc_render(state, now - animation_start, i,
-					PIXELS, 20, true);
+					PIXELS, 20, CHANNELS == 4);
 				cc_encode_pixel(&frame[i * CHANNELS], pixel, map, CHANNELS);
 			}
 			if (!sent || memcmp(last_frame, frame, sizeof(frame)) != 0) {
@@ -299,7 +299,7 @@ int main(void)
 
 		for (unsigned i = 0; i < PIXELS; i++) {
 			struct cc_rgbw pixel = cc_render(snapshot.state, now - animation_start, i,
-				PIXELS, snapshot.brightness, true);
+					     PIXELS, snapshot.brightness, CHANNELS == 4);
 			cc_encode_pixel(&frame[i * CHANNELS], pixel, map, CHANNELS);
 		}
 		if (!sent || memcmp(last_frame, frame, sizeof(frame)) != 0) {
