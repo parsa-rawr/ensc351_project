@@ -52,11 +52,13 @@ const udpPort = Number(process.env.CONTROLLER_PORT || 35100);
 const httpPort = Number(process.env.HTTP_PORT || 8080);
 const dataDir = path.resolve(process.env.DATA_DIR || path.join(__dirname, 'data'));
 const historyFile = path.join(dataDir, 'history.json');
-const types = new Map([
+const runTypes = new Map([
   ['DIVIDER', ['NONE', 'WRONG_VALUE', 'NO_SIGNAL']],
   ['RC', ['NONE', 'WRONG_VALUE', 'NO_SIGNAL']],
-  ['PWM', ['NONE', 'WRONG_FREQ', 'NO_SIGNAL']],
 ]);
+// Keep recognizing retained controller results from older PWM runs, but do not
+// allow the dashboard to start new PWM diagnostic tests.
+const controllerTypes = new Set([...runTypes.keys(), 'PWM']);
 const metricKeys = [
   'voltage_v', 'expected_voltage_v', 'charge_tau_s', 'discharge_tau_s',
   'expected_tau_s', 'frequency_hz', 'expected_frequency_hz', 'jitter_ms',
@@ -105,7 +107,7 @@ function validStatus(value) {
   return value && controllerStates.has(value.state) &&
     typeof value.board2_connected === 'boolean' && typeof value.board3_connected === 'boolean' &&
     (value.state === 'IDLE' ? value.current_test_id === null :
-      typeof value.current_test_id === 'string' && idPattern.test(value.current_test_id) && types.has(value.test_type)) &&
+      typeof value.current_test_id === 'string' && idPattern.test(value.current_test_id) && controllerTypes.has(value.test_type)) &&
     typeof value.test_progress === 'string' &&
     (value.measurement_result == null || (typeof value.measurement_result === 'object' &&
       !Array.isArray(value.measurement_result)));
@@ -257,7 +259,7 @@ async function poll() {
     lastController = status;
     lastStatus = Date.now();
     if (pendingRun) return;
-    if (!active && idPattern.test(status.current_test_id || '') && types.has(status.test_type) &&
+    if (!active && idPattern.test(status.current_test_id || '') && controllerTypes.has(status.test_type) &&
         !history.some(run => String(run.id) === status.current_test_id)) {
       const components = componentSettings.error(status.test_type, status.components) ? null : status.components;
       active = newRun(status.current_test_id, status.test_type, null, status.tolerance_pct, components, status.drive_cents);
@@ -411,7 +413,7 @@ const server = http.createServer(async (req, res) => {
       }
     }
     if (active) return reply(res, 409, { error: 'A run is already active' });
-    if (!types.get(value.type)?.includes(value.fault)) {
+    if (!runTypes.get(value.type)?.includes(value.fault)) {
       return reply(res, 400, { error: 'Choose a supported test and fault combination' });
     }
     const tolerance = value.tolerance_pct ?? null;
