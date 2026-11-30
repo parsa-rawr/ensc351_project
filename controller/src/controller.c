@@ -333,7 +333,8 @@ static bool resultStatus(const char *json, size_t length, bool *passed,
     if (p.p >= p.end || *p.p++ != '{') return false;
     jsonSpace(&p);
     bool found = false;
-    bool found_tolerance = false, found_components = false;
+    bool found_tolerance = false, found_components = false, found_drive = false;
+    bool drive_matches = !settings.drive_cents;
     bool tolerance_matches = !settings.tolerance_pct, components_match = !settings.first;
     if (p.p < p.end && *p.p == '}') return false;
     for (;;) {
@@ -366,6 +367,14 @@ static bool resultStatus(const char *json, size_t length, bool *passed,
                     && p.p - value_start == n && !memcmp(value_start, expected, (size_t)n);
                 found_tolerance = true;
             }
+            if (settings.drive_cents && key_end - key_start == 11 &&
+                !memcmp(key_start, "drive_cents", 11)) {
+                char expected[4];
+                int n = snprintf(expected, sizeof(expected), "%u", settings.drive_cents);
+                drive_matches = !found_drive && n > 0 && (size_t)n < sizeof(expected) &&
+                    p.p - value_start == n && !memcmp(value_start, expected, (size_t)n);
+                found_drive = true;
+            }
             if (components_key) {
                 char expected[32];
                 int n = snprintf(expected, sizeof(expected), "[%u,%u]", settings.first, settings.second);
@@ -381,7 +390,7 @@ static bool resultStatus(const char *json, size_t length, bool *passed,
         jsonSpace(&p);
     }
     jsonSpace(&p);
-    *settings_match = tolerance_matches && components_match;
+    *settings_match = tolerance_matches && components_match && drive_matches;
     return found && p.p == p.end;
 }
 
@@ -456,6 +465,8 @@ static void sendDashboard(Controller *c, const struct sockaddr_in *to,
     else if (!appendf(json, sizeof(json), &used, "null")) return;
     if (record && record->settings.tolerance_pct &&
         !appendf(json, sizeof(json), &used, ",\"tolerance_pct\":%u", record->settings.tolerance_pct)) return;
+    if (record && record->settings.drive_cents &&
+        !appendf(json, sizeof(json), &used, ",\"drive_cents\":%u", record->settings.drive_cents)) return;
     if (record && record->settings.first &&
         !appendf(json, sizeof(json), &used, ",\"components\":[%u,%u]",
                  record->settings.first, record->settings.second)) return;
@@ -585,7 +596,13 @@ static bool sendCommand(Controller *c, Test_record *test, Wait_kind command, boo
         errno = EINVAL;
         return false;
     }
-    if (n < 0 || (size_t)n >= sizeof(message) || !sendBoard(c, board, message)) return false;
+    if (n < 0 || (size_t)n >= sizeof(message)) return false;
+    if (test->settings.drive_cents && (command == WAIT_PREPARE || command == WAIT_ARM)) {
+        size_t rest = sizeof(message) - (size_t)n;
+        int added = snprintf(message + n, rest, ",V%u", test->settings.drive_cents);
+        if (added < 0 || (size_t)added >= rest) return false;
+    }
+    if (!sendBoard(c, board, message)) return false;
     if (!retry) test->attempts = 1;
     else test->attempts++;
     test->waiting = command;
@@ -772,11 +789,13 @@ static void handleDashboardPacket(Controller *c, char *packet,
         char *selected = strchr(comma2, ',');
         if (selected) *selected++ = '\0';
         Test_settings settings;
-        if (!parseTestSettings(comma1, selected, &settings)) {
+        unsigned drive;
+        if (!parseDrive(&selected, &drive) || !parseTestSettings(comma1, selected, &settings)) {
             sendDashboardError(c, peer, "invalid tolerance or component values");
             return;
         }
         if (!validToken(request_id, ID_CAP)) { sendDashboardError(c, peer, "invalid request_id"); return; }
+        settings.drive_cents = drive;
         startTest(c, request_id, comma1, comma2, settings, peer);
         return;
     }
@@ -931,7 +950,7 @@ static void handleBoardPacket(Controller *c, char *packet,
         if (source != &c->boards[BOARD2] || !validToken(id, ID_CAP)
             || strlen(comma) >= JSON_CAP) return;
         Test_record *known = findTest(c, id);
-        bool passed, settings_match;
+        bool passed = false, settings_match = false;
         if (!resultStatus(comma, strlen(comma), &passed, known ? known->settings : (Test_settings){0},
                           &settings_match)) return;
         if (known && known->has_result) {
@@ -942,7 +961,7 @@ static void handleBoardPacket(Controller *c, char *packet,
         if (!test || strcmp(test->id, id) || !test->start_sent || test->state != RUNNING) return;
         if (!settings_match) {
             (void)sendResultAck(c, id);
-            failTest(c, test->settings.first ? "Board 2 did not confirm the requested measurement settings"
+            failTest(c, (test->settings.first || test->settings.drive_cents) ? "Board 2 did not confirm the requested measurement settings"
                                            : "Board 2 did not confirm the requested tolerance");
             return;
         }
