@@ -9,6 +9,7 @@
 typedef struct {
     unsigned tolerance_pct;
     unsigned first, second;
+    unsigned drive_cents;
 } Test_settings;
 
 // Resistance travels in ohms. The second RC value travels in nanofarads.
@@ -46,7 +47,21 @@ static inline bool parseTestSettings(const char *type, char *suffix, Test_settin
 
 static inline bool sameComponents(Test_settings a, Test_settings b)
 {
-    return a.first == b.first && a.second == b.second;
+    return a.first == b.first && a.second == b.second && a.drive_cents == b.drive_cents;
+}
+
+// An optional final V field carries the drive setpoint in centivolts.
+static inline bool parseDrive(char **suffix, unsigned *drive)
+{
+    *drive = 0;
+    if (!*suffix) return true;
+    char *separator = strrchr(*suffix, ',');
+    char *value = separator ? separator + 1 : *suffix;
+    if (*value != 'V') return true;
+    if (!componentValue(value + 1, drive) || *drive < 10 || *drive > 330) return false;
+    if (separator) *separator = '\0';
+    else *suffix = NULL;
+    return true;
 }
 
 #endif

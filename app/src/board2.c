@@ -230,7 +230,9 @@ static bool readSample(Station *s, const Options *o, double now, double *volts)
             s->sim_high = high;
         }
     }
-    return Hardware_readVoltage(s->hardware, o->channels[kind], &raw, volts);
+    if (!Hardware_readVoltage(s->hardware, o->channels[kind], &raw, volts)) return false;
+    if (s->active->settings.drive_cents) *volts *= s->expected.supply_v / o->expected.supply_v;
+    return true;
 }
 
 static void acquire(Station *s, const Options *o)
@@ -297,8 +299,12 @@ static void arm(Station *s, const Options *o, Test_record *test, Measurement_kin
     Measurement_begin(&s->measurement, kind, now);
     s->measurement.settings = test->settings;
     s->expected = o->expected;
+    if (test->settings.drive_cents) {
+        s->expected.supply_v = test->settings.drive_cents / 100.0;
+        s->expected.divider_v *= s->expected.supply_v / o->expected.supply_v;
+    }
     if (test->settings.first && kind == MEASURE_DIVIDER) {
-        s->expected.divider_v = o->expected.supply_v * test->settings.second
+        s->expected.divider_v = s->expected.supply_v * test->settings.second
                               / ((double)test->settings.first + test->settings.second);
     } else if (test->settings.first && kind == MEASURE_RC) {
         s->expected.rc_tau_s = (double)test->settings.first * test->settings.second / 1e9;
@@ -396,7 +402,10 @@ static void handlePacket(Station *s, const Options *o, char *packet,
         if (selected) *selected++ = '\0';
         Measurement_kind kind;
         Test_settings settings;
-        if (Measurement_kindFromName(value, &kind) && parseTestSettings(value, selected, &settings)) {
+        unsigned drive;
+        if (Measurement_kindFromName(value, &kind) && parseDrive(&selected, &drive) &&
+            parseTestSettings(value, selected, &settings)) {
+            settings.drive_cents = drive;
             handleArm(s, o, test, peer, id, kind, settings);
             return;
         }

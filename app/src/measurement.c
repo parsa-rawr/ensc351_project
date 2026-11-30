@@ -69,7 +69,7 @@ static void recordCrossing(const Measurement *m, double time, double volts,
 static bool sampleDivider(Measurement *m, const Measurement_expectations *e,
                           double time, double volts)
 {
-    double floor = m->settings.first ? fmin(signal_floor, e->divider_v * 0.5) : signal_floor;
+    double floor = (m->settings.first || m->settings.drive_cents) ? fmin(signal_floor, e->divider_v * 0.5) : signal_floor;
     if (isnan(m->first_signal) && volts >= floor) m->first_signal = time;
     if (isnan(m->first_signal)) {
         m->previous_v = volts;
@@ -109,14 +109,15 @@ static bool sampleRc(Measurement *m, const Measurement_expectations *e,
                      double time, double volts)
 {
     if (!m->volts.count) recordRcPoint(m, time, volts, RC_PREPARE);
-    if (isnan(m->first_signal) && volts >= signal_floor) {
+    double scale = m->settings.drive_cents ? e->supply_v / 3.3 : 1;
+    if (isnan(m->first_signal) && volts >= signal_floor * scale) {
         if (m->volts.count) recordRcPoint(m, m->previous_time, m->previous_v, RC_PREPARE);
         m->first_signal = time;
     }
     if (isnan(m->fall_started)) {
         m->peak = fmax(m->peak, volts);
         // Allow ADC noise while looking for the start of Board 3's falling phase.
-        if (m->peak >= 0.20 && volts < m->peak - 0.06) {
+        if (m->peak >= 0.20 * scale && volts < m->peak - 0.06 * scale) {
             recordRcPoint(m, m->previous_time, m->previous_v, RC_CHARGE);
             m->fall_started = time;
             m->rc_trace_slot = 0;
@@ -230,11 +231,12 @@ static const char *rcFields(const Measurement *m, const Measurement_expectations
     double tolerance = e->rc_tau_s * (percent ? percent / 100.0 : 0.25);
     // A slower circuit reaches only part of the drive voltage during the fixed high phase.
     double residual = m->settings.first ? exp(-rc_stimulus_phase_s / (e->rc_tau_s + tolerance)) : 0;
-    double minimum_peak = e->supply_v * (1 - residual) - endpoint_tolerance;
-    double maximum_final = e->supply_v * residual + endpoint_tolerance;
+    double endpoint = m->settings.drive_cents ? fmin(endpoint_tolerance, e->supply_v * 0.1) : endpoint_tolerance;
+    double minimum_peak = e->supply_v * (1 - residual) - endpoint;
+    double maximum_final = e->supply_v * residual + endpoint;
     if (!isfinite(charge) || !isfinite(discharge) ||
         fabs(charge - e->rc_tau_s) > tolerance || fabs(discharge - e->rc_tau_s) > tolerance ||
-        m->peak < minimum_peak || m->peak > e->supply_v + endpoint_tolerance ||
+        m->peak < minimum_peak || m->peak > e->supply_v + endpoint ||
         m->previous_v > maximum_final) return "WRONG_VALUE";
     return "NONE";
 }
@@ -319,6 +321,11 @@ bool Measurement_json(const Measurement *m, const Measurement_expectations *e,
     if (m->settings.first) {
         length = snprintf(json + used, size - used, ",\"components\":[%u,%u]",
                           m->settings.first, m->settings.second);
+        if (length < 0 || (size_t)length >= size - used) return false;
+        used += (size_t)length;
+    }
+    if (m->settings.drive_cents) {
+        length = snprintf(json + used, size - used, ",\"drive_cents\":%u", m->settings.drive_cents);
         if (length < 0 || (size_t)length >= size - used) return false;
         used += (size_t)length;
     }
