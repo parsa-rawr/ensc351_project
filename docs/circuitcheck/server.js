@@ -4,9 +4,48 @@ const dgram = require('node:dgram');
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { createHmac, randomBytes, randomUUID, timingSafeEqual } = require('node:crypto');
 const { isIPv4 } = require('node:net');
 const componentSettings = require('./components.js');
+const supplyHost = process.env.BOARD3_SUPPLY_IP;
+const supplyKey = process.env.BOARD3_SUPPLY_KEY || '';
+if (supplyHost && (!isIPv4(supplyHost) || !/^[a-f0-9]{64}$/i.test(supplyKey))) {
+  throw new Error('Set BOARD3_SUPPLY_IP and a 64-character hex BOARD3_SUPPLY_KEY');
+}
+
+function supplyExchange(command, owner, revision = '-', cents = 0) {
+  return new Promise((resolve, reject) => {
+    const key = Buffer.from(supplyKey, 'hex');
+    const nonce = randomBytes(16).toString('hex');
+    const body = ['SUPPLY', nonce, command, revision, owner, cents].join(',');
+    const sign = message => createHmac('sha256', key).update(message).digest();
+    const udp = dgram.createSocket('udp4');
+    const timeout = setTimeout(() => finish(new Error('Board 3 reply timed out')), 1400);
+    let done = false;
+    function finish(error, value) {
+      if (done) return;
+      done = true;
+      clearTimeout(timeout);
+      udp.close();
+      if (error) reject(error);
+      else resolve(value);
+    }
+    udp.on('error', finish);
+    udp.on('message', packet => {
+      if (packet.length < 66 || packet.length > 1024 || packet.at(-65) !== 44) return;
+      const response = packet.subarray(0, -65);
+      const signature = Buffer.from(packet.subarray(-64).toString(), 'hex');
+      if (signature.length !== 32 || !timingSafeEqual(signature, sign(response))) return;
+      try {
+        const value = JSON.parse(response.toString());
+        if (value.nonce === nonce) finish(null, value);
+      } catch { /* Ignore malformed replies. */ }
+    });
+    udp.connect(35103, supplyHost, () => {
+      if (!done) udp.send(body + ',' + sign(body).toString('hex'), error => { if (error) finish(error); });
+    });
+  });
+}
 
 const controller = process.env.CONTROLLER_IP || '127.0.0.1';
 const udpPort = Number(process.env.CONTROLLER_PORT || 35100);
@@ -113,9 +152,9 @@ async function request(message, attempts = 1) {
   }
 }
 
-function newRun(id, type, fault = null, tolerance_pct = null, components = null) {
+function newRun(id, type, fault = null, tolerance_pct = null, components = null, drive_cents = null) {
   return {
-    id, type, fault, tolerance_pct, components, started_at: new Date().toISOString(),
+    id, type, fault, tolerance_pct, components, drive_cents, started_at: new Date().toISOString(),
     phase: 'Requesting test', message: '', metrics: {}, samples: [],
   };
 }
@@ -188,10 +227,12 @@ function applyRecord(status) {
 
   const toleranceConfirmed = active.tolerance_pct == null || measurement?.tolerance_pct === active.tolerance_pct;
   const componentsConfirmed = active.components == null || componentSettings.same(active.components, measurement?.components);
-  const measurementStatus = toleranceConfirmed && componentsConfirmed && ['PASS', 'FAIL'].includes(measurement?.status)
+  const driveConfirmed = active.drive_cents == null || measurement?.drive_cents === active.drive_cents;
+  const measurementStatus = toleranceConfirmed && componentsConfirmed && driveConfirmed && ['PASS', 'FAIL'].includes(measurement?.status)
     ? measurement.status : null;
-  if (status.state === 'COMPLETED' && (!toleranceConfirmed || !componentsConfirmed)) {
-    active.message = componentsConfirmed ? 'Board 2 did not confirm the requested tolerance.'
+  if (status.state === 'COMPLETED' && (!toleranceConfirmed || !componentsConfirmed || !driveConfirmed)) {
+    active.message = !driveConfirmed ? 'Board 2 did not confirm the requested drive voltage.'
+      : componentsConfirmed ? 'Board 2 did not confirm the requested tolerance.'
       : 'Board 2 did not confirm the requested component values.';
   }
   const verdict = status.state === 'COMPLETED' ? measurementStatus || 'ERROR'
@@ -219,7 +260,7 @@ async function poll() {
     if (!active && idPattern.test(status.current_test_id || '') && types.has(status.test_type) &&
         !history.some(run => String(run.id) === status.current_test_id)) {
       const components = componentSettings.error(status.test_type, status.components) ? null : status.components;
-      active = newRun(status.current_test_id, status.test_type, null, status.tolerance_pct, components);
+      active = newRun(status.current_test_id, status.test_type, null, status.tolerance_pct, components, status.drive_cents);
     }
     if (!active || (previousRun && previousRun !== active)) return;
     const run = active;
@@ -249,6 +290,7 @@ function state() {
       type: pendingRun.type, fault: pendingRun.fault,
       ...(pendingRun.tolerance_pct === null ? {} : { tolerance_pct: pendingRun.tolerance_pct }),
       ...(pendingRun.components === null ? {} : { components: pendingRun.components }),
+      ...(pendingRun.drive_cents === null ? {} : { drive_cents: pendingRun.drive_cents }),
     } : null,
     active,
     latest: active ? null : history[0] || null,
@@ -314,13 +356,14 @@ const server = http.createServer(async (req, res) => {
     return res.end(asset[0]);
   }
   if (req.method === 'GET' && req.url === '/api/state') return reply(res, 200, state());
+  if (req.method === 'GET' && req.url === '/api/supply') return reply(res, 200, { hardware: Boolean(supplyHost) });
   const saved = /^\/api\/runs\/([A-Za-z0-9_.-]{1,79})(\/csv)?$/.exec(req.url);
   if (req.method === 'GET' && saved) {
     if (saved[2]) return download(res, saved[1]);
     const run = history.find(entry => String(entry.id) === saved[1]);
     return run ? reply(res, 200, run) : reply(res, 404, { error: 'Run not found' });
   }
-  if (req.method !== 'POST' || !['/api/run', '/api/stop'].includes(req.url)) {
+  if (req.method !== 'POST' || !['/api/run', '/api/stop', '/api/supply'].includes(req.url)) {
     return reply(res, 404, { error: 'Page not found' });
   }
   if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '') ||
@@ -330,6 +373,22 @@ const server = http.createServer(async (req, res) => {
   try {
     const value = await readRequest(req);
     if (!value || typeof value !== 'object') return reply(res, 400, { error: 'Invalid request body' });
+    if (req.url === '/api/supply') {
+      if (!supplyHost) return reply(res, 503, { error: 'Hardware supply is not configured' });
+      const { command, owner, revision, cents } = value;
+      const token = /^[a-f0-9]{32}$/;
+      if (!['STATUS', 'SET', 'OFF'].includes(command) || !token.test(owner) ||
+          (command !== 'STATUS' && !token.test(revision)) ||
+          (command === 'SET' && (!Number.isInteger(cents) || cents < 10 || cents > 330))) {
+        return reply(res, 400, { error: 'Invalid supply command' });
+      }
+      try {
+        return reply(res, 200, await supplyExchange(command, owner,
+          command === 'STATUS' ? '-' : revision, command === 'SET' ? cents : 0));
+      } catch {
+        return reply(res, 504, { error: 'Board 3 did not confirm the supply state' });
+      }
+    }
     if (commandInFlight) return reply(res, 409, { error: 'A dashboard command is in progress' });
     if (req.url === '/api/stop') {
       if (!active || active.id !== value.id) return reply(res, 409, { error: 'Run is no longer active' });
@@ -359,6 +418,13 @@ const server = http.createServer(async (req, res) => {
     if (tolerance !== null && !tolerances.has(tolerance)) {
       return reply(res, 400, { error: 'Choose a tolerance of 5%, 10%, 15%, or 20%' });
     }
+    const drive = value.drive_cents ?? null;
+    if (drive !== null && (!Number.isInteger(drive) || drive < 10 || drive > 330)) {
+      return reply(res, 400, { error: 'Choose a drive voltage from 0.10 to 3.30 V.' });
+    }
+    if (drive !== null && !supplyHost) {
+      return reply(res, 503, { error: 'Programmable test voltage requires the Board 3 supply configuration.' });
+    }
     const components = value.components ?? null;
     const componentError = componentSettings.error(value.type, components);
     if (componentError) return reply(res, 400, { error: componentError });
@@ -367,10 +433,10 @@ const server = http.createServer(async (req, res) => {
       return reply(res, 503, { error: 'Wait until all three boards are online' });
     }
     if (pendingRun && (pendingRun.type !== value.type || pendingRun.fault !== value.fault ||
-        pendingRun.tolerance_pct !== tolerance || !componentSettings.same(pendingRun.components, components))) {
+        pendingRun.drive_cents !== drive || pendingRun.tolerance_pct !== tolerance || !componentSettings.same(pendingRun.components, components))) {
       return reply(res, 409, { error: 'Retry the previous test with the same settings to resolve its start' });
     }
-    pendingRun ??= { id: randomUUID(), type: value.type, fault: value.fault, tolerance_pct: tolerance, components };
+    pendingRun ??= { id: randomUUID(), type: value.type, fault: value.fault, tolerance_pct: tolerance, components, drive_cents: drive };
     commandInFlight = true;
     commandRevision++;
     try {
@@ -378,15 +444,16 @@ const server = http.createServer(async (req, res) => {
       const fields = ['RUN', start.id, start.type, start.fault];
       if (start.components) fields.push(start.tolerance_pct ?? 0, ...start.components);
       else if (start.tolerance_pct !== null) fields.push(start.tolerance_pct);
+      if (start.drive_cents !== null) fields.push('V' + start.drive_cents);
       const status = await request(fields.join(','), 3);
       if (status.request_id !== start.id || !idPattern.test(status.test_id || '') ||
           status.current_test_id !== status.test_id || status.test_type !== start.type ||
-          !componentSettings.same(start.components, status.components)) {
+          !componentSettings.same(start.components, status.components) || start.drive_cents !== (status.drive_cents ?? null)) {
         pendingRun = null;
         return reply(res, 409, { error: status.error_message || 'Controller rejected the start' });
       }
       pendingRun = null;
-      active = newRun(status.test_id, start.type, start.fault, start.tolerance_pct, start.components);
+      active = newRun(status.test_id, start.type, start.fault, start.tolerance_pct, start.components, start.drive_cents);
       applyRecord(status);
       return reply(res, 202, { id: status.test_id });
     } catch {

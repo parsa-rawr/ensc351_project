@@ -116,7 +116,7 @@ function showEngineering(run) {
   const componentSummary = parts && (run.type === 'DIVIDER'
     ? `${format(parts[0] / 1000)} kΩ top · ${format(parts[1] / 1000)} kΩ bottom`
     : `${format(parts[0] / 1000)} kΩ · ${format(parts[1] / 1000)} µF`);
-  el('run-meta').textContent = [source, componentSummary, percent && `±${percent}% tolerance`, Number.isFinite(duration) && duration >= 0 && duration.toFixed(1) + ' s observed',
+  el('run-meta').textContent = [source, run?.drive_cents && `${(run.drive_cents / 100).toFixed(2)} V drive`, componentSummary, percent && `±${percent}% tolerance`, Number.isFinite(duration) && duration >= 0 && duration.toFixed(1) + ' s observed',
     period, ...(cleanup ? [2, 3].map(n => 'Board ' + n + ' cleanup: ' + words(cleanup['board' + n])) : [])]
     .filter(Boolean).join(' · ');
 }
@@ -161,10 +161,21 @@ function setComponents(type, values) {
   showComponentPreview();
 }
 
+function testDriveCents() {
+  if (!el('test-programmable-drive').checked) return null;
+  return Math.round(Number(el('supply-set').textContent) * 100);
+}
+
 function showComponentPreview(report = false) {
   const type = el('test').value;
   const inputs = componentInputs(type);
   const values = readComponents();
+  const drive = testDriveCents();
+  const driveNote = el('test-drive-note');
+  driveNote.hidden = drive === null;
+  if (drive !== null) {
+    driveNote.textContent = `Board 3 target ${(drive / 100).toFixed(2)} V. Turn off manual output and confirm the filtered output is routed to this test.`;
+  }
   const problem = componentSettings.error(type, values);
   const error = el('component-error');
   if (report || error.textContent) {
@@ -176,17 +187,18 @@ function showComponentPreview(report = false) {
     }
   }
   const preview = el('component-preview');
-  preview.hidden = !values || Boolean(problem);
+  preview.hidden = (!values && !(drive && type === 'DIVIDER')) || Boolean(problem);
   if (!preview.hidden) {
-    const [first, second] = values;
+    const [first, second] = values || [10000, 10000];
     const percent = Number(el('test-tolerance').value);
     const divider = type === 'DIVIDER';
-    const expected = divider ? 3.3 * second / (first + second) : first * second / 1e9;
+    const volts = drive === null ? 3.3 : drive / 100;
+    const expected = divider ? volts * second / (first + second) : first * second / 1e9;
     const limit = percent ? expected * percent / 100 : divider ? 0.1 : expected * .25;
     const unit = divider ? 'V' : 's';
     const range = `${format(expected - limit)}–${format(expected + limit)} ${unit}`;
     preview.textContent = divider
-      ? `Expected midpoint at 3.3 V drive · ${format(expected)} V. Range ${range}.`
+      ? `${values ? 'Expected' : 'Nominal 10 kΩ / 10 kΩ'} midpoint at ${volts.toFixed(2)} V drive · ${format(expected)} V. Range ${range}.`
       : `Expected charge and discharge τ · ${format(expected)} s. Range ${range}.`;
   }
   return problem;
@@ -230,6 +242,8 @@ function connectivity() {
   if (retry) {
     el('fault').value = retry.fault;
     el('test-tolerance').value = retry.tolerance_pct ?? '';
+    el('test-programmable-drive').checked = retry.drive_cents != null;
+    if (retry.drive_cents != null) document.dispatchEvent(new CustomEvent('restore-supply', {detail: retry.drive_cents}));
     if (!componentSettings.same(retry.components, readComponents())) setComponents(retry.type, retry.components);
     else showComponentPreview();
   }
@@ -240,6 +254,7 @@ function connectivity() {
   el('stop').disabled = !active || current.active.phase === 'Stopping' || sending;
   el('stop').textContent = current.active?.phase === 'Stop unconfirmed' ? 'Retry stop' : 'Stop test';
   el('test').disabled = el('fault').disabled = el('test-tolerance').disabled = active || sending || Boolean(retry);
+  el('test-programmable-drive').disabled = active || sending || Boolean(retry);
   for (const input of componentInputs()) input.disabled = active || sending || Boolean(retry);
 }
 
@@ -429,12 +444,19 @@ el('retest').addEventListener('click', () => {
   configure();
   if (tests[run.type][2].includes(run.fault)) el('fault').value = run.fault;
   el('test-tolerance').value = run.tolerance_pct ?? '';
+  el('test-programmable-drive').checked = run.drive_cents != null;
+  if (run.drive_cents != null) document.dispatchEvent(new CustomEvent('restore-supply', {detail: run.drive_cents}));
   setComponents(run.type, run.components);
   el('setup').scrollIntoView();
   el('setup-heading').setAttribute('tabindex', '-1');
   el('setup-heading').focus({ preventScroll: true });
 });
 el('test').addEventListener('change', configure);
+el('test-programmable-drive').addEventListener('change', () => {
+  el('verified').checked = false;
+  showComponentPreview();
+  connectivity();
+});
 el('test-tolerance').addEventListener('change', () => showComponentPreview());
 for (const input of document.querySelectorAll('.component-fields input')) {
   input.addEventListener('input', () => {
@@ -455,6 +477,7 @@ el('start').addEventListener('click', () => {
     type: el('test').value, fault: el('fault').value,
     tolerance_pct: Number(el('test-tolerance').value) || null,
     components: readComponents(),
+    drive_cents: current.start_pending?.drive_cents ?? testDriveCents(),
   });
 });
 el('stop').addEventListener('click', () => post('/api/stop', { id: current.active?.id }));
@@ -463,3 +486,214 @@ window.addEventListener('resize', drawGraph);
 configure();
 refresh();
 setInterval(refresh, 1000);
+
+function setupPowerSupply() {
+  const minimum = 10;
+  const maximum = 330;
+  const target = el('supply-target');
+  const coarse = el('supply-coarse');
+  const fine = el('supply-fine');
+  const toggle = el('supply-output');
+  const error = el('supply-error');
+  let setpoint = 165;
+  let enabled = false;
+  let output = 0;
+  let reference = 0;
+  let lastUpdate = performance.now();
+  let animation = 0;
+  let hardware = false;
+  let state = null;
+  let requested = false;
+  let pending = false;
+  let renewedAt = 0;
+  const owner = Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+  const link = el('supply-link-status');
+
+  async function syncHardware() {
+    if (!hardware || pending) return;
+    const command = !state ? 'STATUS'
+      : requested && (!state.owned || state.cents !== setpoint || Date.now() - renewedAt >= 1500) ? 'SET'
+      : !requested && state.owned && !state.failed ? 'OFF'
+      : !requested || state.failed ? 'STATUS' : null;
+    if (!command) return;
+    pending = true;
+    try {
+      state = await json('/api/supply', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ command, owner, revision: state?.revision, cents: setpoint }),
+      });
+      if (state.error || state.failed) {
+        requested = false;
+        link.textContent = state.error || 'PWM shutdown failed. Verify the output locally.';
+      } else if (command === 'SET') {
+        renewedAt = Date.now();
+        link.textContent = 'Board 3 confirmed the PWM setting.';
+      } else if (state.test_owned) {
+        link.textContent = 'The running test controls the output.';
+      } else if (state.enabled && !state.owned) {
+        link.textContent = 'Another tab controls the output.';
+      } else {
+        link.textContent = 'Board 3 is ready.';
+      }
+    } catch (error) {
+      requested = false;
+      state = null;
+      link.textContent = error.message;
+    } finally {
+      pending = false;
+      render();
+    }
+  }
+
+  function advanceOutput(now) {
+    // Unloaded 1 kΩ × 10 µF filter, using the PWM period average as its input.
+    output = reference + (output - reference) * Math.exp(-(now - lastUpdate) / 10);
+    lastUpdate = now;
+  }
+
+  function drawOutput(now) {
+    advanceOutput(now);
+    el('supply-volts').textContent = (output / 100).toFixed(2);
+    if (Math.abs(output - reference) >= 0.01) {
+      animation = requestAnimationFrame(drawOutput);
+    } else {
+      output = reference;
+      el('supply-volts').textContent = (output / 100).toFixed(2);
+      animation = 0;
+    }
+  }
+
+  function render() {
+    const volts = (setpoint / 100).toFixed(2);
+    const applied = enabled ? setpoint : 0;
+    if (!hardware && reference !== applied) {
+      advanceOutput(performance.now());
+      reference = applied;
+      if (!animation) animation = requestAnimationFrame(drawOutput);
+    }
+    const display = el('supply-set');
+    if (display.textContent !== volts) {
+      display.textContent = volts;
+      showComponentPreview();
+      if (testDriveCents() !== null && !current.start_pending && el('verified').checked) {
+        el('verified').checked = false;
+        connectivity();
+      }
+    }
+    const confirmed = hardware ? (state?.failed ? undefined : state?.cents) : applied;
+    el('supply-duty').textContent = confirmed == null ? '—' : (confirmed / maximum * 100).toFixed(1);
+    if (hardware) {
+      el('supply-volts').textContent = confirmed == null ? '—' : (confirmed / 100).toFixed(2);
+      toggle.disabled = !state || state.failed || (state.enabled && !state.owned && !requested);
+    }
+    const on = hardware ? state?.enabled : enabled;
+    el('supply-state').textContent = hardware && (!state || state.failed) ? '—' : on ? 'ON' : 'OFF';
+    toggle.setAttribute('aria-pressed', String(Boolean(on)));
+    coarse.value = fine.value = volts;
+    for (const input of [coarse, fine]) input.setAttribute('aria-valuetext', volts + ' volts');
+    const angle = (setpoint - minimum) / (maximum - minimum) * 270 - 135;
+    coarse.parentElement.style.setProperty('--dial-angle', angle + 'deg');
+    fine.parentElement.style.setProperty('--dial-angle', (setpoint % 10) * 36 + 'deg');
+  }
+
+  function update(value, syncTarget = true) {
+    setpoint = Math.min(maximum, Math.max(minimum, Math.round(value)));
+    if (syncTarget) target.value = (setpoint / 100).toFixed(2);
+    target.removeAttribute('aria-invalid');
+    error.textContent = '';
+    render();
+  }
+
+  function readTarget(reportError) {
+    if (target.validity.valid) {
+      update(target.valueAsNumber * 100, reportError);
+      return true;
+    }
+    if (reportError) {
+      target.setAttribute('aria-invalid', 'true');
+      error.textContent = 'Enter 0.10–3.30 V in steps of 0.01 V.';
+    }
+    return false;
+  }
+
+  document.addEventListener('restore-supply', event => {
+    if (event.detail !== setpoint) update(event.detail);
+  });
+  target.addEventListener('input', () => readTarget(false));
+  target.addEventListener('blur', () => readTarget(true));
+  target.addEventListener('keydown', event => {
+    if (event.key === 'Enter') readTarget(true);
+  });
+  toggle.addEventListener('click', () => {
+    if (hardware) {
+      if (!requested && !state?.owned && !readTarget(true)) { target.focus(); return; }
+      requested = !(requested || state?.owned);
+      syncHardware();
+      return;
+    }
+    if (!enabled && !readTarget(true)) { target.focus(); return; }
+    enabled = !enabled;
+    render();
+  });
+  for (const input of [coarse, fine]) {
+    input.addEventListener('input', () => update(input.valueAsNumber * 100));
+    const dial = input.parentElement;
+    let drag = null;
+    function pointerAngle(event) {
+      const bounds = dial.getBoundingClientRect();
+      const x = event.clientX - bounds.left - bounds.width / 2;
+      const y = event.clientY - bounds.top - bounds.height / 2;
+      if (Math.hypot(x, y) < bounds.width * .15) return null;
+      return Math.atan2(x, -y) * 180 / Math.PI;
+    }
+    dial.addEventListener('pointerdown', event => {
+      if (event.button !== 0 || drag) return;
+      event.preventDefault();
+      input.focus();
+      dial.setPointerCapture(event.pointerId);
+      drag = { id: event.pointerId, angle: pointerAngle(event), value: setpoint };
+    });
+    dial.addEventListener('pointermove', event => {
+      if (drag?.id !== event.pointerId) return;
+      const angle = pointerAngle(event);
+      if (angle !== null && drag.angle !== null) {
+        const turn = (angle - drag.angle + 540) % 360 - 180;
+        const centsPerDegree = input === coarse ? (maximum - minimum) / 270 : 1 / 36;
+        const step = input === coarse ? 10 : 1;
+        drag.value = Math.min(maximum, Math.max(minimum, drag.value + turn * centsPerDegree));
+        if (drag.value === minimum || drag.value === maximum) update(drag.value);
+        else if (Math.abs(drag.value - setpoint) >= step) {
+          update(setpoint + Math.trunc((drag.value - setpoint) / step) * step);
+        }
+      }
+      drag.angle = angle;
+    });
+    dial.addEventListener('lostpointercapture', () => { drag = null; });
+  }
+  coarse.addEventListener('keydown', event => {
+    const direction = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 }[event.key];
+    if (!direction) return;
+    event.preventDefault();
+    update(setpoint + direction * 10);
+  });
+  render();
+  json('/api/supply').then(config => {
+    hardware = config.hardware;
+    el('supply-mode').textContent = hardware ? 'Board 3' : 'Simulation';
+    if (hardware) {
+      el('supply-output-label').textContent = 'Applied target';
+      el('supply-toggle-label').textContent = 'Hardware output';
+      el('supply-note').textContent = 'Drag around either knob. Output voltage is estimated from PWM duty. Measure the filtered node to confirm it.';
+      syncHardware();
+      setInterval(syncHardware, 250);
+    } else {
+      toggle.disabled = false;
+    }
+    render();
+  }).catch(() => {
+    el('supply-mode').textContent = 'Unavailable';
+    link.textContent = 'Could not load the supply configuration.';
+  });
+}
+
+setupPowerSupply();

@@ -15,6 +15,7 @@
     <a class="brand" href="#bench"><span class="mark" aria-hidden="true">∿</span> CircuitCheck Pro</a>
     <nav aria-label="Dashboard navigation">
       <a href="#bench">Test bench</a>
+      <a href="#power-supply">Power supply</a>
       <a href="#setup">Wiring guide</a>
       <a href="#measurements">Measurements</a>
       <a href="#history">Run history</a>
@@ -39,6 +40,45 @@
       <div id="latency" class="table-wrap"></div>
     </section>
 
+    <section id="power-supply" class="card wide supply" aria-labelledby="supply-title">
+      <header class="supply-head">
+        <h2 id="supply-title">Power supply</h2>
+        <span class="supply-mode" id="supply-mode">Checking connection</span>
+      </header>
+      <div class="supply-meter">
+        <div><span>Set voltage</span><strong><output id="supply-set">1.65</output> <small>V</small></strong></div>
+        <div><span id="supply-output-label">Modeled output</span><strong><output id="supply-volts">0.00</output> <small>V</small></strong></div>
+        <div><span>PWM duty</span><strong><output id="supply-duty">0.0</output> <small>%</small></strong></div>
+      </div>
+      <div class="supply-controls">
+        <div class="supply-dials">
+          <label class="supply-dial-label">Voltage
+            <span class="supply-dial" id="supply-coarse-dial">
+              <input id="supply-coarse" type="range" min="0.1" max="3.3" step="0.01" value="1.65">
+              <span class="supply-knob" aria-hidden="true"></span>
+            </span>
+            <span class="supply-scale" aria-hidden="true"><span>0.1 V</span><span>3.3 V</span></span>
+          </label>
+          <label class="supply-dial-label">Fine trim
+            <span class="supply-dial supply-dial--fine" id="supply-fine-dial">
+              <input id="supply-fine" type="range" min="0.1" max="3.3" step="0.01" value="1.65">
+              <span class="supply-knob" aria-hidden="true"></span>
+            </span>
+            <span class="supply-trim">0.01 V per step</span>
+          </label>
+        </div>
+        <div class="supply-settings">
+          <label for="supply-target">Target voltage (V)</label>
+          <input id="supply-target" type="number" inputmode="decimal" min="0.1" max="3.3" step="0.01" value="1.65" required aria-describedby="supply-hint supply-error">
+          <p id="supply-hint">0.10–3.30 V · 10 kHz PWM</p>
+          <p id="supply-error" role="status"></p>
+          <button id="supply-output" type="button" aria-pressed="false" disabled><span id="supply-toggle-label">Simulated output</span> <span id="supply-state">OFF</span></button>
+          <p id="supply-link-status" role="status"></p>
+        </div>
+      </div>
+      <p class="supply-note" id="supply-note">Drag around either knob to turn it. The simulated output models a 1 kΩ / 10 µF filter driven by 3.3 V PWM.</p>
+    </section>
+
     <div class="bench">
       <section class="card">
         <h2>Configure test</h2>
@@ -57,6 +97,8 @@
           </label>
         </div>
         <p id="tolerance-note">Percentages are relative to the expected measurement.</p>
+        <label class="verify"><input id="test-programmable-drive" type="checkbox" aria-describedby="test-drive-note"> Use power supply setting for this test</label>
+        <p id="test-drive-note" hidden></p>
         <fieldset id="divider-components" class="component-fields">
           <legend>Divider components (optional)</legend>
           <label>Top resistor (kΩ)<input id="divider-top" type="text" inputmode="decimal" aria-describedby="component-hint component-error"></label>
