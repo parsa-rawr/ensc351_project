@@ -2,8 +2,9 @@
 
 Person 4’s Node.js bridge serves the dashboard and talks only to Board 1. Board
 1 coordinates Boards 2 and 3. The browser displays readings and classifications
-delivered by the controller. The source has no demo readings or simulated PASS
-fallback.
+delivered by the controller. The dashboard offers Divider and RC diagnostics;
+its adjustable power supply uses PWM internally. The source has no demo
+readings or simulated PASS fallback.
 
 ## Run it
 
@@ -57,7 +58,7 @@ The test setup accepts ±5%, ±10%, ±15%, and ±20% of the expected measurement
 or the station default. Selected tolerances require the compatible Board 1
 controller and Board 2 measurement service. Board 1 forwards the optional
 percentage in `ARM,<test_id>,<test_type>[,<tolerance_pct>]`, and Board 2 applies
-it to the divider voltage, RC time constants, or PWM frequency and duty cycle.
+it to the divider voltage or RC time constants.
 Existing acquisition, signal and RC voltage endpoint checks still apply. The
 run history and CSV retain the selected percentage.
 
@@ -74,15 +75,15 @@ controller and Board 2 service together.
 
 The bridge reads the
 [Board 2 result fields](https://github.com/parsa-rawr/ensc351_project/blob/person-2-measurement/docs/board2.md),
-including divider voltage, RC time constants, and PWM frequency and sampling
-jitter. Board 2's reported fault remains distinct from the requested fault.
+including divider voltage, RC time constants, and sample timing statistics. Board 2's reported fault remains distinct from the requested fault.
 It shows a simulation label when the payload says `simulated: true`.
 
 The controller returns measurements as a result object. There is no sample
 stream in this protocol. The existing chart and CSV include a trace when Board
 2 supplies a `samples` array in its result. A sample uses `t_s` (elapsed
-seconds), `v` (volts), and optionally `phase`. Board 2’s updated branch includes RC result samples. PWM and divider captures
-may contain only calculated metrics. The graph stays empty without samples.
+seconds), `v` (volts), and optionally `phase`. RC results may include samples;
+divider results may contain only calculated metrics. The graph stays empty
+without samples.
 
 ## Start automatically with systemd
 
@@ -131,11 +132,10 @@ The check uses a loopback mock controller and temporary history.
 1. Start
    the controller, both stations, and the dashboard. Confirm all three states
    turn online before running the divider.
-2. Run DIVIDER/NONE. Check that the browser result matches the measurement
-   station and that a CSV downloads from run history.
-3. Run RC/NONE. Compare both time constants with Board 2 output and check the trace if the result includes samples. Run PWM/NONE next, then PWM/WRONG_FREQ
-   or PWM/NO_SIGNAL. Verify the two fault cases using real measurement data.
-4. Stop an active run. Disconnect a station during a separate run, observe
+2. Run DIVIDER/NONE and RC/NONE. Compare each result with Board 2 output
+   and check the RC trace if the result includes samples. Try WRONG_VALUE or
+   NO_SIGNAL using real measurement data.
+3. Stop an active run. Disconnect a station during a separate run, observe
    the board status and terminal error, and verify that Board 3 reaches its
    safe state. Reconnect and repeat a normal run.
-5. Restart the service and confirm completed results remain in history.
+4. Restart the service and confirm completed results remain in history.
