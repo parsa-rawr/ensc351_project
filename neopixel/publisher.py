@@ -46,6 +46,8 @@ PRIMARY_TEST = (State.RED_5, State.GREEN_5, State.BLUE_5)
 PRIMARY_HOLD_SECONDS = 5
 INTERVAL = 0.2
 STARTUP_SECONDS = 3
+RESULT_SECONDS = 5
+TERMINAL_PHASES = ("ABORTED", "COMPLETED", "FAILED")
 WIRE_STEP = 0.005
 GPIO_PLATFORM = "4201000.gpio"
 GPIO_DEVICES = Path("/sys/bus/gpio/devices")
@@ -60,17 +62,23 @@ PAD_TX_DISABLE = 1 << 21
 PAD_BOOT_ISOLATED = 0x08214007
 
 
+def cleanup_confirmed(cleanup):
+    return cleanup.get("board2") == cleanup.get("board3") == "confirmed"
+
+
 def interpret(status):
     phase = status["state"]
     connections = [status[f"board{i}_connected"] for i in (2, 3)]
     if any(type(connected) is not bool for connected in connections):
         raise ValueError("invalid station connectivity")
     cleanup = status.get("cleanup_acknowledgements") or {}
-    if phase == "FAILED" or any(cleanup.get(f"board{i}") == "unconfirmed"
-                                  for i in (2, 3)):
+    if (any(cleanup.get(f"board{i}") == "unconfirmed" for i in (2, 3))
+            or (phase in TERMINAL_PHASES and not cleanup_confirmed(cleanup))):
         return State.ERROR
     if not all(connections):
         return State.DISCONNECTED
+    if phase == "FAILED":
+        return State.ERROR
     if phase in ("PREPARING", "ARMING"):
         return State.PREPARING
     if phase == "RUNNING":
@@ -78,15 +86,42 @@ def interpret(status):
     if phase == "IDLE":
         return State.READY
     if phase == "ABORTED":
-        return State.ABORTED if all(cleanup.get(f"board{i}") == "confirmed"
-                                    for i in (2, 3)) else State.ERROR
+        return State.ABORTED
     if phase == "COMPLETED":
         result = (status.get("measurement_result") or {}).get("status")
-        confirmed = all(cleanup.get(f"board{i}") == "confirmed" for i in (2, 3))
-        if confirmed and result in ("PASS", "FAIL"):
+        if result in ("PASS", "FAIL"):
             return State.PASS if result == "PASS" else State.FAIL
         return State.ERROR
     raise ValueError("unknown controller state")
+
+
+class StatusDisplay:
+    def __init__(self):
+        self.initialized = False
+        self.terminal = None
+        self.result_until = 0
+
+    def select(self, status, now):
+        state = interpret(status)
+        was_initialized = self.initialized
+        self.initialized = True
+        phase = status["state"]
+        if phase not in TERMINAL_PHASES:
+            self.terminal = None
+            return state
+        if not cleanup_confirmed(status.get("cleanup_acknowledgements") or {}):
+            return state
+
+        terminal = (status.get("current_test_id"), phase)
+        if terminal != self.terminal:
+            self.terminal = terminal
+            # A terminal result already present at startup is history.
+            self.result_until = now + RESULT_SECONDS if was_initialized else now
+        if state == State.DISCONNECTED or now < self.result_until:
+            return state
+        if phase == "COMPLETED" and state == State.ERROR:
+            return state
+        return State.READY
 
 
 def controller_status():
@@ -97,9 +132,9 @@ def controller_status():
         return json.loads(connection.recv(65535))
 
 
-def read_state():
+def read_state(display):
     try:
-        return interpret(controller_status())
+        return display.select(controller_status(), time.monotonic())
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         return State.ERROR
 
@@ -252,6 +287,7 @@ def main():
         output = GpioPublisher(args.gpiochip)
         start = time.monotonic()
         previous = None
+        display = StatusDisplay()
         try:
             while not stop:
                 elapsed = time.monotonic() - start
@@ -260,7 +296,7 @@ def main():
                         break
                     state = manual_state(args.manual, elapsed, duration)
                 else:
-                    state = State.STARTUP if elapsed < STARTUP_SECONDS else read_state()
+                    state = State.STARTUP if elapsed < STARTUP_SECONDS else read_state(display)
                 output.send(state)
                 if state != previous:
                     print(f"NeoPixel: {state.name}", flush=True)

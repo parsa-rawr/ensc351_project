@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import Mock, call, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from publisher import GpioPublisher, State, interpret, manual_state, read_state
+from publisher import GpioPublisher, State, StatusDisplay, interpret, manual_state, read_state
 
 
 def status(phase, connected=True, result=None, cleanup="confirmed"):
@@ -30,11 +30,44 @@ class StatusTests(unittest.TestCase):
             ("ABORTED", True, None, "confirmed", State.ABORTED),
             ("ABORTED", True, None, "pending", State.ERROR),
             ("FAILED", True, "PASS", "confirmed", State.ERROR),
+            ("FAILED", False, None, "confirmed", State.DISCONNECTED),
             ("FAILED", False, None, "unconfirmed", State.ERROR),
         ):
             with self.subTest(phase=phase, expected=expected):
                 self.assertEqual(interpret(status(phase, connected, result, cleanup)),
                                  expected)
+
+    def test_result_expires_and_new_test_updates_live(self):
+        display = StatusDisplay()
+        self.assertEqual(display.select(status("IDLE"), 0), State.READY)
+        for phase, result, expected, start in (
+            ("COMPLETED", "PASS", State.PASS, 1),
+            ("COMPLETED", "FAIL", State.FAIL, 10),
+            ("FAILED", None, State.ERROR, 20),
+            ("ABORTED", None, State.ABORTED, 30),
+        ):
+            with self.subTest(phase=phase, result=result):
+                self.assertEqual(display.select(status("RUNNING", cleanup="pending"), start),
+                                 State.RUNNING)
+                outcome = dict(status(phase, result=result), current_test_id=str(start))
+                self.assertEqual(display.select(outcome, start + 1), expected)
+                self.assertEqual(display.select(outcome, start + 5.99), expected)
+                self.assertEqual(display.select(outcome, start + 6), State.READY)
+
+    def test_connection_and_cleanup_override_result(self):
+        display = StatusDisplay()
+        historical = dict(status("FAILED"), current_test_id="old")
+        self.assertEqual(display.select(historical, 0), State.READY)
+        self.assertEqual(display.select(status("RUNNING", cleanup="pending"), 1), State.RUNNING)
+        failed = dict(status("FAILED"), current_test_id="new")
+        self.assertEqual(display.select(failed, 2), State.ERROR)
+        disconnected = dict(failed, board3_connected=False)
+        self.assertEqual(display.select(disconnected, 3), State.DISCONNECTED)
+        self.assertEqual(display.select(failed, 7), State.READY)
+        unsafe = dict(status("FAILED", connected=False, cleanup="unconfirmed"),
+                      current_test_id="unsafe")
+        self.assertEqual(display.select(unsafe, 10), State.ERROR)
+        self.assertEqual(display.select(unsafe, 30), State.ERROR)
 
     def test_gpio_frame_has_start_payload_complement_and_stop(self):
         output = GpioPublisher.__new__(GpioPublisher)
@@ -61,10 +94,11 @@ class StatusTests(unittest.TestCase):
         output.resources.close.assert_called_once()
 
     def test_controller_timeout_and_invalid_status(self):
+        display = StatusDisplay()
         with patch("publisher.controller_status", side_effect=TimeoutError):
-            self.assertEqual(read_state(), State.ERROR)
+            self.assertEqual(read_state(display), State.ERROR)
         with patch("publisher.controller_status", return_value={"state": "unknown"}):
-            self.assertEqual(read_state(), State.ERROR)
+            self.assertEqual(read_state(display), State.ERROR)
 
     def test_identification_sequence(self):
         self.assertEqual([manual_state("identify", second, 10) for second in range(0, 10, 2)],
