@@ -13,7 +13,7 @@ INTERFACE = "SoftAp0"
 NETWORK = Path("/etc/systemd/network/SoftAp0.network")
 STATE = Path("/run/circuitcheck-softap-watchdog/state.json")
 FAILURES_BEFORE_RESTART = 3
-RESTART_COOLDOWN = 300
+RESTART_COOLDOWN = 60
 
 
 def run(*args):
@@ -53,10 +53,14 @@ def stalled():
     remotes = remote_leases()
     if len(remotes) != 2 or not controller_safe_and_disconnected():
         return False
+    associated = False
     for mac in remotes.values():
         station = run("hostapd_cli", "-i", INTERFACE, "sta", mac)
-        if station.returncode or "[AUTHORIZED]" not in station.stdout:
-            return False
+        if station.returncode == 0 and "[AUTHORIZED]" in station.stdout:
+            associated = True
+            break
+    if not associated:
+        return False
     for address in remotes:
         if run("ping", "-n", "-c", "1", "-W", "1", "-I", INTERFACE, address).returncode != 1:
             return False
@@ -80,7 +84,7 @@ def main():
     pending.write_text(json.dumps({"failures": failures, "last_restart": last_restart}))
     pending.replace(STATE)
     if restart:
-        print("Both associated remotes repeatedly failed to reply. Restarting Wi-Fi between tests.",
+        print("Both remote links repeatedly failed to reply. Restarting Wi-Fi between tests.",
               flush=True)
         subprocess.run(["systemctl", "restart", "hostapd@SoftAp0.service"], check=True, timeout=20)
         subprocess.run(["networkctl", "reconfigure", INTERFACE], check=True, timeout=10)

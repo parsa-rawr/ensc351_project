@@ -3,8 +3,8 @@ Description=Periodically check CircuitCheck Pro Wi-Fi
 
 [Timer]
 OnBootSec=1min
-OnUnitActiveSec=30s
-AccuracySec=5s
+OnUnitActiveSec=15s
+AccuracySec=2s
 
 [Install]
 WantedBy=timers.target
