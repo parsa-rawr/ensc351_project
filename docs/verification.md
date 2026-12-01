@@ -1,5 +1,65 @@
 # Host verification: divider and RC diagnostics
 
+## Programmable voltage generator Phase 1
+
+The C sysfs PWM driver and pwm_output bench CLI passed the file-backed
+PWM tests and existing diagnostic and Board 3 protocol suites. Build used
+GCC 14 with strict warnings. PWM tests cover duty conversion including zero
+and full duty, invalid inputs, active ownership, locking, SIGINT/SIGTERM and
+I/O failures. This evidence verifies software behavior. Target USB SSH
+timed out during inspection, so installed overlay/device-path discovery and
+physical voltage, frequency, duty, ripple and settling are pending.
+See [the Phase 1 checklist](voltage-generator.md) for the next task.
+## Board 1 controller and network verification status
+
+### Physically verified on the BeagleY-AI before this configuration update
+
+- ARM64 controller deployment.
+- Localhost UDP STATUS interface on port 35100.
+- Controller systemd startup after reboot and automatic process restart after
+  SIGKILL.
+- Independent hostapd access point on `SoftAp0`, phone association, and
+  successful HTTP communication.
+- Wi-Fi access point startup after reboot.
+
+The new checked-in networkd file, private subnet, DHCP pool, and Board 2/Board 3
+DHCP reservations have not been physically verified. The earlier physical
+checks do not verify the updated deployment files.
+
+### Simulated tests
+
+- The CTest diagnostic scenario and controller scenario run host-side. The
+  controller scenario uses Python mock stations and does not measure physical
+  Board 2/Board 3 behavior.
+- The duplicate-controller regression starts a second host process, expects its
+  UDP bind to fail, and checks that the original still responds to STATUS.
+- Existing diagnostic thresholds, timeout defaults, and test timing are
+  unchanged.
+
+### Checks run for this update
+
+- Native CMake compilation completed with strict warnings enabled.
+- The complete CTest suite passed: 2 of 2 tests, including diagnostic
+  scenarios and controller UDP integration scenarios.
+- The ARM64 build script produced a statically linked AArch64 controller
+  executable in build-only mode; no transfer was attempted.
+- Bash syntax checks passed for the network install, rollback, verification,
+  and controller build/run scripts.
+
+### Pending physical integration
+
+- Install and inspect the networkd/hostapd configuration on Board 1 using
+  `deploy/network/install_board1_network.sh`.
+- Verify that Board 2 and Board 3 receive the configured DHCP reservations. If
+  either reservation fails, assign Board 2 `192.168.50.2/24` or Board 3
+  `192.168.50.3/24` statically, with no gateway or DNS server.
+- Verify real Board 1 STATUS/heartbeat and diagnostic communication with both
+  stations on the private network. No physical network change or board reboot
+  was performed for this update.
+
+See [`controller-deployment.md`](controller-deployment.md) for installation,
+verification, and rollback commands.
+
 Verified on a Linux x86-64 host with GCC 14.2.0 and Python 3.12.
 These are host simulation results, not physical board measurements.
 

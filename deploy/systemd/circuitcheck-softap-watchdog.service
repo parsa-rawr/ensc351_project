@@ -1,0 +1,10 @@
+[Unit]
+Description=Check CircuitCheck Pro Wi-Fi data path
+After=hostapd@SoftAp0.service circuit_controller.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/libexec/circuitcheck/watch_softap.py
+RuntimeDirectory=circuitcheck-softap-watchdog
+RuntimeDirectoryPreserve=yes
+TimeoutStartSec=55s

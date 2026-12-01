@@ -1,0 +1,45 @@
+mainmenu "CircuitCheck NeoPixel"
+source "Kconfig.zephyr"
+
+config CC_STANDALONE
+    bool "Standalone GPIO bench test without IPC"
+    default n
+
+config CC_STANDALONE_REPEAT
+    bool "Repeat the standalone primary color sequence"
+    depends on CC_STANDALONE
+    default n
+
+config CC_GPIO_STATUS
+    bool "Read framed CircuitCheck status from Linux GPIO0 output latches"
+    depends on CC_STANDALONE
+    default n
+
+config CC_PIXEL_COUNT
+    int "Number of pixels"
+    range 1 64
+    default 8
+
+config CC_PIXEL_ORDER
+    string "Wire order (permutation of RGB or RGBW)"
+    default "GRB"
+
+config CC_T0H_NS
+    int "Zero high time (ns)"
+    range 150 500
+    default 350
+
+config CC_T1H_NS
+    int "One high time (ns)"
+    range 500 1000
+    default 700
+
+config CC_PERIOD_NS
+    int "Bit period (ns)"
+    range 1100 1600
+    default 1250
+
+config CC_RESET_US
+    int "Low reset interval (microseconds)"
+    range 80 1000
+    default 100

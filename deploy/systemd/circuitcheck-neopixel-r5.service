@@ -1,0 +1,15 @@
+[Unit]
+Description=CircuitCheck Pro R5 NeoPixel GPIO serial firmware
+Before=circuitcheck-neopixel.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+RuntimeDirectory=circuitcheck-neopixel
+RuntimeDirectoryPreserve=yes
+ExecStart=/usr/bin/python3 /usr/local/libexec/circuitcheck/remoteproc.py start
+# The TI kernel requires a mailbox shutdown acknowledgement to unload this core.
+# The publisher clears the strip before shutdown and the firmware remains resident until reboot.
+
+[Install]
+WantedBy=multi-user.target

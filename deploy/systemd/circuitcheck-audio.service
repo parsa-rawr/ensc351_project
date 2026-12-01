@@ -1,0 +1,18 @@
+[Unit]
+Description=CircuitCheck Pro voice announcements
+BindsTo=circuitcheck-audio.socket
+After=circuitcheck-audio.socket
+
+[Service]
+User=circuitcheck
+Group=circuitcheck
+SupplementaryGroups=audio
+EnvironmentFile=-/etc/circuitcheck/audio.env
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+ExecStart=/usr/bin/python3 /usr/local/libexec/circuitcheck/play_voice.py
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes

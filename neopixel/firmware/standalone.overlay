@@ -1,0 +1,8 @@
+/* The Linux device tree has already muxed B5 to MCU_GPIO0_7. Expose only
+ * this pad register so the test can temporarily enable its transmitter. */
+/ {
+    cc_pixel_pad: pad-control@408401c {
+        reg = <0x0408401c 0x4>;
+    };
+};
+&uart1 { status = "disabled"; };

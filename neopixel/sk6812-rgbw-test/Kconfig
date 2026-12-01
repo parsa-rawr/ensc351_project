@@ -1,0 +1,32 @@
+mainmenu "CircuitCheck standalone SK6812 RGBW test"
+source "Kconfig.zephyr"
+
+config CC_STANDALONE
+	bool "Standalone R5 firmware"
+	default y
+
+config CC_STANDALONE_REPEAT
+	bool "Repeat the test"
+	depends on CC_STANDALONE
+	default y
+
+config CC_PIXEL_COUNT
+	int "Pixel count"
+	range 1 64
+	default 8
+
+config CC_PIXEL_ORDER
+	string "Pixel order"
+	default "RGBW"
+
+config CC_T0H_NS
+	int "Zero high time"
+	default 350
+
+config CC_T1H_NS
+	int "One high time"
+	default 700
+
+config CC_PERIOD_NS
+	int "Bit period"
+	default 1250

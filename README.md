@@ -1,58 +1,76 @@
-# ENSC 351: BeagleY-AI hardware diagnostics
+# CircuitCheck Pro
 
-A Linux C11 application for **MCP3208 SPI measurements**, voltage-divider
-validation, **RC charging/discharging and time-constant estimation**, and GPIO
-loopback. The kit's resistors and capacitor provide the RC circuit; no digital
-logic IC is needed. The divider and RC circuits can stay connected on separate
-ADC channels. The web dashboard is a separate prototype and is not connected by
-this repository. RC sample CSV capture is implemented; a persistent run-history
-service is not.
+All three boards use the `main` branch. Build and deploy the component for each board.
 
-**CircuitCheck prototype:** [Open the standalone UI and circuit design](docs/circuitcheck/index.html). The browser preview uses simulated readings and is separate from the hardware C application.
+- Board 1 runs the [controller](docs/controller-deployment.md) and [dashboard](docs/circuitcheck/README.md).
+- Board 2 runs the [MCP3208 measurement station](docs/board2.md).
+- Board 3 runs the [stimulus station](board3/README.md) and [programmable voltage supply](docs/power-supply-setup.md).
 
+For a normal RC test, connect GPIO22 to the RC resistor input and leave the dashboard's voltage checkbox clear.
+For an adjustable-voltage RC test, route the buffered GPIO12 filter output to that input,
+isolate the GPIO22 drive from the input, and enable the RC route in the Board 3 service.
+In both modes, Board 2 measures the capacitor on CH2 and confirms the baseline before charging.
 
-## Build and run
+## Run the Board 3 UDP simulator
 
-Host simulation (GCC, CMake >= 3.18, Python 3):
-
-```sh
-cmake -S . -B build-sim -DENABLE_HARDWARE=OFF -DCMAKE_BUILD_TYPE=Debug
-cmake --build build-sim
-ctest --test-dir build-sim --output-on-failure
-./build-sim/app/board_diagnostics --simulate --test all
-./build-sim/app/board_diagnostics --simulate --test rc --csv simulated-rc.csv
-./build-sim/app/board_diagnostics --simulate --test rc --fault rc-fast
-```
-
-Simulation uses deterministic **virtual time** and an independent fixed physical
-model: a 10k/10k divider at 3.3 V and a 50k/10uF RC network (tau = 0.5 s).
-Changing expected component values does not change that model. Faults include
-`divider-low`, `rc-fast` (0.1 s), `rc-slow` (2 s), `rc-stuck-low`,
-`rc-stuck-high`, `adc-error`, and `gpio-error`. These are software tests,
-not physical measurements or Linux scheduling/timing validation.
-
-Hardware build on the BeagleY-AI (Debian packages):
+With Python 3.10 or newer, run this from the repository root:
 
 ```sh
-sudo apt install build-essential cmake pkg-config libgpiod-dev
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=OFF
-cmake --build build
-sudo ./build/app/board_diagnostics --test divider
-./build/app/board_diagnostics --test rc --csv hardware-rc-001.csv
-./build/app/board_diagnostics --test all --csv hardware-all-001.csv
+python3 board3/station.py --board1-ip 127.0.0.1
 ```
 
-The divider command defaults to CH0, matching the tested circuit. If SPI device
-access is denied, use sudo as above or configure the appropriate device permissions.
+For separate machines, use Board 1's actual IPv4 address. Set the controller's
+`--board3-ip` to the address of the machine running this script. On a machine
+with multiple interfaces, use `--bind-ip` to select that same address.
+The simulator listens on UDP 35103 and accepts commands from Board 1's address
+and UDP port 35101. Run only one Board 3 process per address and port.
 
-![Divider and RC circuit layouts](docs/circuits.png)
+The simulator answers `PING` and handles `PREPARE`, `START`, and `ABORT`.
+During an active test, retrying a command keeps its original configuration and
+start time. `ABORT` also works after a test has stopped. A monotonic timer
+advances the RC phases and stops any active stimulus after eight seconds by
+default. Set `--max-stimulus-seconds` to a shorter interval when demonstrating
+timeout; use at least eight seconds for the nominal six-second RC run.
 
-Run a matching ARM executable on the board, not a host/VM executable. If
-cross-compiling, use the correct target toolchain and sysroot. Check `uname -m`
-and `file` before deployment. CMake supports libgpiod 1.x (>=1.4) and 2.x.
-`-DDEPLOY_DIR=/your/path` optionally copies the binary after building.
-`-DENABLE_ASAN=ON` enables AddressSanitizer where its runtime is available.
+The script logs simulated stimulus actions. It can exercise the controller's
+UDP sequence alongside a simulated Board 2. A physical Board 2 needs actual
+electrical stimulus to produce meaningful measurements.
 
+## Check Board 3 without Wi-Fi
+
+From the repository root, run:
+
+```sh
+python3 board3/check_station.py
+```
+
+The checks cover fault selection, RC phases, duplicate commands, ABORT, and the
+local timeout. The loopback check starts its own station and asserts the
+heartbeat reply and its UDP source port. It needs ports 35101 and 35103 to be
+available on 127.0.0.1. A station bound only to its Wi-Fi IP can keep running.
+These checks verify the simulator independently of Board 1.
+
+## Hardware handoff
+
+| Test | Normal stimulus | Injected fault |
+| --- | --- | --- |
+| DIVIDER | Enable 3.3 V to the 10 kΩ / 10 kΩ divider on START. | Select a 20 kΩ top resistor for WRONG_VALUE, producing about 1.10 V. Disable the emitter for NO_SIGNAL. |
+| RC | During PREPARE, discharge the capacitor and verify its voltage before sending ACK. On START, charge through 50 kΩ for 3 s, then discharge for 3 s. | Select a 10 kΩ series resistor for WRONG_VALUE, producing about 0.10 s with 10 µF. Keep the emitter disabled on START for NO_SIGNAL. |
+| PWM | Enable a 20 Hz output on START. | Select 10 Hz for WRONG_FREQ. Disable PWM for NO_SIGNAL. |
+
+- Agree on Board 3's output pins, how each resistor path is selected, and how
+  the output circuitry reaches a safe state when GPIO lines are released.
+  The existing HAL is a starting point for GPIO and SPI ADC access.
+- Give Board 3 a way to verify the RC voltage locally. Agree on the safe
+  baseline threshold with your group. Send `ERROR,test_id,reason` if Board 3
+  cannot configure the hardware or verify the baseline.
+- Keep GPIO and PWM cleanup local to Board 3. Use the same cleanup for ABORT
+  and local timeout. Send the ABORT ACK only after cleanup succeeds. Confirm
+  signal levels and ground with Board 2 before connecting the boards.
+- Demonstrate a normal run, a selected fault, and NO_SIGNAL with Board 2.
+  During a separate run, disconnect Board 1 after START and measure that the
+  driven output goes safe within the local timeout. Repeat START with the same
+  ID during a run and verify that neither the waveform nor the timer restarts.
 `--test all` runs **divider then RC**; GPIO loopback is a separate wiring setup.
 Default mode is divider, with divider/raw measurements on CH0 and RC on CH2. Exit codes: 0 = pass/measurement completed, 1 = circuit
 failure, 2 = invalid configuration or acquisition/I/O error, 130 = interrupted.
@@ -176,3 +194,36 @@ checks numeric RC estimates, independent wrong-component expectations, injected
 faults, both loopback levels, invalid arguments, CSV contents/overwrite refusal,
 and SIGINT/SIGTERM. CTest runs this suite. See `docs/verification.md` for the
 recorded host results; physical results must be collected on the board.
+
+### Distributed controller (Board 1)
+
+The separate `circuit_controller` executable coordinates Board 2 measurements
+and Board 3 stimulus over UDP. It has no direct HAL dependency and can be built
+without hardware packages:
+
+```sh
+cmake -S . -B build-controller -DENABLE_HARDWARE=OFF -DBUILD_TESTING=ON
+cmake --build build-controller -j4
+ctest --test-dir build-controller --output-on-failure
+```
+
+Run it with the station addresses for the project network:
+
+```sh
+./build-controller/controller/circuit_controller --board2-ip BOARD2_IP \
+  --board3-ip BOARD3_IP
+```
+
+The Board 1 private Wi-Fi deployment uses `192.168.50.1/24`, with Board 2 at
+`192.168.50.2` and Board 3 at `192.168.50.3`. Addresses remain configurable;
+see [`docs/controller-deployment.md`](docs/controller-deployment.md) for the
+secure network installation, verification, and rollback steps.
+
+For localhost simulation, start `python3 controller/tools/mock_board.py --board 2`
+and `python3 controller/tools/mock_board.py --board 3` in separate terminals,
+then run `./build-controller/controller/circuit_controller`. The dashboard UDP
+interface binds only to localhost port 35100; the controller listens on UDP
+35101 and stations use 35102/35103. Full message formats, JSON fields, timing,
+cleanup, and mock fault options are documented in `docs/network-protocol.md`.
+Build and deployment scripts, systemd installation, dashboard CLI, and network
+troubleshooting are described in `docs/controller-deployment.md`.

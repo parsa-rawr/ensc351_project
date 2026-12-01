@@ -1,0 +1,20 @@
+[Unit]
+Description=CircuitCheck Pro Linux GPIO NeoPixel status publisher
+Requires=circuitcheck-neopixel-r5.service
+After=circuit_controller.service circuitcheck-neopixel-r5.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/libexec/circuitcheck/publisher.py
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+
+[Install]
+WantedBy=multi-user.target
