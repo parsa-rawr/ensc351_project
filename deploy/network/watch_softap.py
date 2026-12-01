@@ -20,7 +20,7 @@ def run(*args):
     return subprocess.run(args, capture_output=True, text=True, timeout=15)
 
 
-def controller_safe_and_disconnected():
+def controller_inactive_and_disconnected():
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as connection:
             connection.settimeout(0.5)
@@ -31,10 +31,9 @@ def controller_safe_and_disconnected():
             return False
         if status["state"] == "IDLE":
             return status["current_test_id"] is None
-        if status["state"] in ("COMPLETED", "FAILED", "ABORTED"):
-            cleanup = status["cleanup_acknowledgements"]
-            return cleanup["board2"] == cleanup["board3"] == "confirmed"
-        return False
+        # The controller retains the cleanup warning on a finished test.
+        # Restoring a dead Wi-Fi link lets the operator reach the remote again.
+        return status["state"] in ("COMPLETED", "FAILED", "ABORTED")
     except (OSError, ValueError, TypeError, KeyError):
         return False
 
@@ -51,7 +50,7 @@ def remote_leases():
 
 def stalled():
     remotes = remote_leases()
-    if len(remotes) != 2 or not controller_safe_and_disconnected():
+    if len(remotes) != 2 or not controller_inactive_and_disconnected():
         return False
     associated = False
     for mac in remotes.values():
@@ -77,7 +76,7 @@ def main():
     failures = previous.get("failures", 0) + 1 if stalled() else 0
     restart = (failures >= FAILURES_BEFORE_RESTART
                and now - last_restart >= RESTART_COOLDOWN
-               and controller_safe_and_disconnected())
+               and controller_inactive_and_disconnected())
     if restart:
         failures, last_restart = 0, now
     pending = STATE.with_suffix(".tmp")
