@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Recover an idle Board 1 access point when both associated remotes stop responding."""
+"""Recover the Board 1 access point when both remotes stop responding between tests."""
 
 import json
 from pathlib import Path
@@ -20,15 +20,21 @@ def run(*args):
     return subprocess.run(args, capture_output=True, text=True, timeout=15)
 
 
-def controller_idle_and_disconnected():
+def controller_safe_and_disconnected():
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as connection:
             connection.settimeout(0.5)
             connection.connect(("127.0.0.1", 35100))
             connection.send(b"STATUS")
             status = json.loads(connection.recv(65535))
-        return (status["state"] == "IDLE" and status["current_test_id"] is None
-                and status["board2_connected"] is False and status["board3_connected"] is False)
+        if status["board2_connected"] is not False or status["board3_connected"] is not False:
+            return False
+        if status["state"] == "IDLE":
+            return status["current_test_id"] is None
+        if status["state"] in ("COMPLETED", "FAILED", "ABORTED"):
+            cleanup = status["cleanup_acknowledgements"]
+            return cleanup["board2"] == cleanup["board3"] == "confirmed"
+        return False
     except (OSError, ValueError, TypeError, KeyError):
         return False
 
@@ -45,7 +51,7 @@ def remote_leases():
 
 def stalled():
     remotes = remote_leases()
-    if len(remotes) != 2 or not controller_idle_and_disconnected():
+    if len(remotes) != 2 or not controller_safe_and_disconnected():
         return False
     for mac in remotes.values():
         station = run("hostapd_cli", "-i", INTERFACE, "sta", mac)
@@ -67,14 +73,14 @@ def main():
     failures = previous.get("failures", 0) + 1 if stalled() else 0
     restart = (failures >= FAILURES_BEFORE_RESTART
                and now - last_restart >= RESTART_COOLDOWN
-               and controller_idle_and_disconnected())
+               and controller_safe_and_disconnected())
     if restart:
         failures, last_restart = 0, now
     pending = STATE.with_suffix(".tmp")
     pending.write_text(json.dumps({"failures": failures, "last_restart": last_restart}))
     pending.replace(STATE)
     if restart:
-        print("Both associated remotes repeatedly failed to reply. Restarting the idle access point.",
+        print("Both associated remotes repeatedly failed to reply. Restarting Wi-Fi between tests.",
               flush=True)
         subprocess.run(["systemctl", "restart", "hostapd@SoftAp0.service"], check=True, timeout=20)
         subprocess.run(["networkctl", "reconfigure", INTERFACE], check=True, timeout=10)
